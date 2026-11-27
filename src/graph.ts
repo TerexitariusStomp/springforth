@@ -63,6 +63,7 @@ export const PlanNode = z.object({
   // Opt-in escalation: needs a *participant* flags on the card
   // ("anyone have cups?") vs the declarer's declared needs.
   flaggedBy: z.string().optional(),
+  demo: z.boolean().optional(),   // seeded/demo node — excluded from public counts
 });
 export type PlanNode = z.infer<typeof PlanNode>;
 

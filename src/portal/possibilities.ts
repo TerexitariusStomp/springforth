@@ -1,5 +1,6 @@
 import type { PlanNode, TrustEdge } from '../coordination';
 import type { PossibilityStatus, Valuation } from '../core';
+import { DisruptionKind } from '../core';
 import { deckCard } from './landing.ts';
 import { pageShell } from './theme.ts';
 import { t, type Lang } from './i18n.ts';
@@ -44,6 +45,13 @@ export interface PossibilityCard {
   // Derived monetary valuation (ledger + declared + cited-benchmark inputs,
   // per currency) — see docs/hackathon/VALUATION.md for the methodology.
   value?: Valuation;
+  // Delivery ops (MKT-03): post-quorum readiness episode, organizer
+  // fallback deadline + one-shot at-risk marker, seeded-demo flag.
+  readinessLostAt?: string;
+  fallbackDeadline?: string;
+  riskNotifiedAt?: string;
+  cancelledAt?: string;
+  demo?: boolean;
 }
 
 // Card ↔ hub links — computed edge-side by loadCardConnections; the
@@ -75,6 +83,11 @@ export interface CardConnections {
     questionId?: string }[];
   seats?: { actor: string; role: string }[];
   posts?: { id: string; parentId?: string; actor: string; kind: string; text: string; at: string }[];
+  // Delivery ops — mobilization advances + disruption records.
+  advances?: { id: string; sponsor: string; holder?: string; amount: number;
+    currency: string; purpose: string; state: string; needNodeId?: string }[];
+  disruptions?: { id: string; kind: string; actor: string; note: string;
+    resolvedAt?: string; at: string }[];
   notes?: { from: string; to: string; note: string }[];
   geo?: { lat: number; lon: number };
   // "Do I know a nerd" — trusted peers holding matching offers.
@@ -517,6 +530,8 @@ function cardDetail(c: PossibilityCard, conn: CardConnections | undefined, lang:
 <a class="modal-close" href="#deck" aria-label="${esc(tt('a11y.close'))}">✕</a>
 <h3>“${esc(c.title)}”</h3>
 <p><span class="badge lime">${esc(c.status)}</span>
+${c.demo ? `<span class="badge">${esc(tt('card.demo'))}</span>` : ''}
+${c.readinessLostAt ? `<span class="badge gold">${esc(tt('card.readinessLost'))}</span>` : ''}
 ${c.tipping ? `<span class="badge gold">${esc(tt('card.tipping'))}</span>` : ''}
 <span class="badge">${esc(countdown(c.deadline, tt))}</span>
 <span class="badge">${c.participantCount}/${c.minParticipants} ${esc(tt('card.in'))}${partCap}</span>
@@ -530,6 +545,7 @@ ${ecocycleBlock(c, tt)}
 ${c.value ? valueBlock(c.value, tt) : ''}
 <p>${esc(tt('card.declaredBy'))} <strong>${displayName(c.declarerId)}</strong>${c.place ? ` · ${esc(c.place)}` : ''}
 ${c.timeStart ? ` · ${esc(c.timeStart.slice(0, 10))}${c.timeEnd ? ` → ${esc(c.timeEnd.slice(0, 10))}` : ''}` : ''}
+${c.fallbackDeadline ? ` · <span title="${esc(tt('card.fallback.body'))}">${esc(tt('card.fallback'))} ${esc(c.fallbackDeadline.slice(0, 10))}</span>` : ''}
 · <a href="/possibilities/${esc(c.id)}/ics">${esc(tt('card.ics'))}</a></p>
 ${conn?.geo ? `<div class="map-mini">${worldMapSvg([{ id: c.id, lat: conn.geo.lat, lon: conn.geo.lon, status: c.status, title: c.title, href: `/possibilities#${c.id}` }], [], tt)}<a href="/map">${esc(tt('map.full'))} →</a></div>` : ''}
 ${c.description ? `<p>${esc(c.description)}</p>` : ''}
@@ -572,6 +588,33 @@ ${live ? `<form method="post" action="/possibilities/${esc(c.id)}/join" class="v
   <input name="actor" placeholder="${esc(tt('form.name'))}" aria-label="${esc(tt('form.name'))}" required>
   <button>${esc(tt('form.pass'))}</button>
 </form>` : ''}
+${conn?.disruptions?.length ? `<p><strong>${esc(tt('disrupt.title'))}</strong></p><ul class="needs">${conn.disruptions.map((d) => `<li>${esc(tt(`disrupt.k.${d.kind}`))}${d.note ? ` — ${esc(d.note)}` : ''} <span class="nice">${esc(d.actor)} · ${esc(d.at.slice(0, 10))}${d.resolvedAt ? ` · ${esc(tt('disrupt.resolved'))} ${esc(d.resolvedAt.slice(0, 10))}` : ''}</span></li>`).join('')}</ul>` : ''}
+${conn?.advances?.length ? `<p><strong>${esc(tt('advance.title'))}</strong></p><ul class="needs">${conn.advances.map((a) => `<li>${esc(tt(`advance.s.${a.state}`))} — ${esc(a.purpose || tt('advance.unnamed'))} <span class="nice">${esc(String(a.amount))} ${esc(a.currency)} · ${esc(tt('advance.sponsor'))} ${esc(a.sponsor)}${a.holder ? ` · ${esc(tt('advance.holder'))} ${esc(a.holder)}` : ''}</span></li>`).join('')}</ul>` : ''}
+${live || c.status === 'quorum' ? `<form method="post" action="/possibilities/${esc(c.id)}/leave" class="val">
+  <input name="actor" placeholder="${esc(tt('form.name'))}" aria-label="${esc(tt('form.name'))}" required>
+  <input name="reason" placeholder="${esc(tt('form.leaveReason'))}" aria-label="${esc(tt('form.leaveReason'))}">
+  <button>${esc(tt('form.leave'))}</button>
+</form>` : ''}
+${live || c.status === 'quorum' ? `<details class="how-note"><summary>${esc(tt('disrupt.file'))}</summary>
+<div class="hn-body"><p>${esc(tt('disrupt.body'))}</p>
+<form method="post" action="/possibilities/${esc(c.id)}/disrupt" class="val">
+  <input name="actor" placeholder="${esc(tt('form.name'))}" aria-label="${esc(tt('form.name'))}" required>
+  <select name="kind" aria-label="${esc(tt('disrupt.kind'))}">
+    ${DisruptionKind.options.map((k) => `<option value="${k}">${esc(tt(`disrupt.k.${k}`))}</option>`).join('')}
+  </select>
+  <input name="note" placeholder="${esc(tt('disrupt.note'))}" aria-label="${esc(tt('disrupt.note'))}">
+  <button>${esc(tt('disrupt.cta'))}</button>
+</form></div></details>` : ''}
+${live || c.status === 'quorum' ? `<details class="how-note"><summary>${esc(tt('advance.offer'))}</summary>
+<div class="hn-body"><p>${esc(tt('advance.body'))}</p>
+<form method="post" action="/possibilities/${esc(c.id)}/advance" class="val">
+  <input name="sponsor" placeholder="${esc(tt('form.name'))}" aria-label="${esc(tt('form.name'))}" required>
+  <input name="amount" type="number" min="1" step="0.01" placeholder="${esc(tt('pledge.amount'))}" aria-label="${esc(tt('pledge.amount'))}" required style="max-width:7rem">
+  <input name="currency" placeholder="${esc(tt('pledge.currency'))}" aria-label="${esc(tt('pledge.currency'))}" value="${esc(Object.keys(c.value?.byCurrency ?? {})[0] ?? 'USD')}" style="max-width:5rem">
+  <input name="purpose" placeholder="${esc(tt('advance.purpose'))}" aria-label="${esc(tt('advance.purpose'))}">
+  <input name="holder" placeholder="${esc(tt('advance.holderPh'))}" aria-label="${esc(tt('advance.holderPh'))}">
+  <button>${esc(tt('advance.cta'))}</button>
+</form></div></details>` : ''}
 ${live || c.status === 'quorum' ? `<details class="how-note"><summary>${esc(tt('pledge.title'))}</summary>
 <div class="hn-body"><p>${esc(tt('pledge.body'))}</p>
 <form method="post" action="/possibilities/${esc(c.id)}/pledge" class="val">
@@ -600,6 +643,7 @@ ${connectedBlock(c, conn, lang)}
 const STATUS_FILTERS: Array<[string, string]> = [
   ['', 'deck.all'], ['active', 'deck.building'], ['quorum', 'deck.quorum'],
   ['completed', 'deck.completed'], ['draft', 'deck.f.draft'], ['expired', 'deck.f.expired'],
+  ['cancelled', 'deck.f.cancelled'],
 ];
 
 const DECK_CSS = `
@@ -677,9 +721,9 @@ export function renderPossibilitiesPage(
   // Compost — expired cards leave the default deck (the ecocycle's
   // creative-destruction stage: "delete it, don't clog the landscape").
   // They stay reachable via the Expired filter + deep links for audit.
-  const compostedCount = cards.filter((c) => c.status === 'expired').length;
+  const compostedCount = cards.filter((c) => c.status === 'expired' || c.status === 'cancelled').length;
   const filtered = status ? cards.filter((c) => c.status === status)
-    : cards.filter((c) => c.status !== 'expired');
+    : cards.filter((c) => c.status !== 'expired' && c.status !== 'cancelled');
   const keep = `${viewer ? `actor=${encodeURIComponent(viewer)}` : ''}${mine ? `${viewer ? '&' : ''}for=${encodeURIComponent(viewer ?? '')}` : ''}`;
   const qp = (extra: string) => `?${[extra, keep].filter(Boolean).join('&')}`;
   const reasonFor = (c: PossibilityCard): string | undefined => {
@@ -773,6 +817,7 @@ ${overlays}
         <div class="modal-row">
           <label>${esc(tt('declare.where'))} <input name="place" placeholder="${esc(tt('declare.wherePh'))}"></label>
           <label>${esc(tt('declare.deadline'))} <input name="deadline" type="date"></label>
+          <label title="${esc(tt('declare.fallbackPh'))}">${esc(tt('declare.fallback'))} <input name="fallbackDeadline" type="date"></label>
         </div>
         <div class="modal-row">
           <label>${esc(tt('declare.min'))}

@@ -1,6 +1,7 @@
 import { Possibility, Participation, Appreciation, Pass } from './core';
-import { PlanNode, canonicalize, effectiveStatus, quorumMet } from './coordination';
+import { PlanNode, canonicalize, effectiveStatus, quorumMet, countsForQuorum } from './coordination';
 import type { OverlapRecord } from './coordination';
+
 import { ecocycleStage } from './data/ecocycle.js';
 import { get, list, put, ledgerAppend } from './store.js';
 
@@ -73,7 +74,7 @@ async function liveCards(env: TgEnv): Promise<string> {
   if (!live.length) return 'No live cards — declare one with /new';
   const now = Date.now();
   return live.map((p) => {
-    const n = parts.filter((x) => x.possibilityId === p.id).length;
+    const n = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x)).length;
     const q = quorumMet(p, nodes, recs, n);
     const st = effectiveStatus(p, now);
     const stage = ecocycleStage(st);

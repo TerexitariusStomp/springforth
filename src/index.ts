@@ -10,6 +10,7 @@ import {
   DatasetRelease, DataAccessGrant, Subscription, TrustEpoch,
   OpsReport, CoordinationEffort, BaselineReport, Readout, Dispute,
   OutcomeReport, Exposure, Intervention, Exit, AccessExclusion, Amendment,
+  Advance, Disruption, DisruptionKind,
   valueCoordinated,
 } from './core';
 import {
@@ -52,10 +53,11 @@ import {
   PlanNode, ExternalPlan, OverlapRecord,
   detectOverlaps, detectComplements, validateOverlap, mergeProposal, isNeed,
   canonicalize,
-  effectiveStatus, quorumMet, trustEdges, scoreCard,
+  effectiveStatus, quorumMet, countsForQuorum, trustEdges, scoreCard,
   earnedRecognition, eigenTrust, viewerDeck, identitiesRevealed,
   resolvePlace,
 } from './coordination';
+import { shortfallRisk, readinessDetail, advanceCan, isDemo } from './delivery.ts';
 import { enactments } from './data/knowledge.js';
 import { normalizePlan, fromCsv, fromMarkdown } from './adapters/oneplanet';
 import { fromClcJson } from './adapters/formats';
@@ -415,6 +417,13 @@ async function runOracleSources(env: Env, node: PlanNode) {
 const json = (x: unknown, status = 200) =>
   new Response(JSON.stringify(x, null, 2), { status, headers: { 'content-type': 'application/json' } });
 const err = (m: string, status = 400) => json({ error: m }, status);
+// HTML date inputs post 'YYYY-MM-DD' or '' — the entity schemas want
+// full ISO datetime (or absent). Normalize at the write boundary.
+const normDate = (v: unknown): string | undefined => {
+  const s = String(v ?? '').trim();
+  if (!s) return undefined;
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00:00Z` : s;
+};
 const wantsHtml = (req: Request) => (req.headers.get('accept') ?? '').includes('text/html');
 const html = (s: string, status = 200) =>
   new Response(s, { status, headers: { 'content-type': 'text/html' } });
@@ -509,13 +518,13 @@ async function sweepPossibilities(env: Env, actor = 'system',
   const now = Date.now(), iso = new Date(now).toISOString();
   for (const p of poss) {
     const eff = effectiveStatus(p, now);
-    if (eff !== p.status && (eff === 'expired' || eff === 'completed')) {
+    if (eff !== p.status && (eff === 'expired' || eff === 'completed' || eff === 'cancelled')) {
       await put(env.DB, 'possibility', p.id, { ...p, status: eff });
       // Dominant-assurance credit (Tabarrok 1998): pledgers of an expired
       // card earn append-only recognition — "they were willing when
       // willingness wasn't enough." Joining becomes dominant.
       if (eff === 'expired') {
-        const pledgers = parts.filter((x) => x.possibilityId === p.id);
+        const pledgers = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x));
         for (const pt of pledgers) {
           await put(env.DB, 'assurance-credit',
             `ac-${p.id}-${pt.actor.toLowerCase().replace(/\W+/g, '-')}`,
@@ -532,14 +541,14 @@ async function sweepPossibilities(env: Env, actor = 'system',
       continue;
     }
     if ((p.status === 'active' || p.status === 'draft') && eff !== 'expired') {
-      const count = parts.filter((x) => x.possibilityId === p.id).length;
+      const count = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x)).length;
       if (!quorumMet(p, nodes, recs, count).met) continue;
       await put(env.DB, 'possibility', p.id, { ...p, status: 'quorum', quorumAt: iso });
       await ledgerAppend(env.DB, actor, 'possibility.quorum', { id: p.id });
       // Seat the council — declarer + every committed participant.
       let seated = 0;
       if (await seatCouncil(env, p.id, p.declarerId, 'declarer', iso)) seated++;
-      for (const pt of parts.filter((x) => x.possibilityId === p.id))
+      for (const pt of parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x)))
         if (await seatCouncil(env, p.id, pt.actor, 'participant', iso)) seated++;
       if (seated)
         await ledgerAppend(env.DB, actor, 'council.seated', { id: p.id, seats: seated });
@@ -559,7 +568,7 @@ async function sweepPossibilities(env: Env, actor = 'system',
             const offer = nodes.find((n) => n.id === o.nodeIds[1]);
             return `${need?.label ?? 'need'} ← ${offer?.label ?? 'offer'}`;
           }).slice(0, 6);
-        const aboard = parts.filter((x) => x.possibilityId === p.id).length;
+        const aboard = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x)).length;
         await put(env.DB, 'forum-post', fpId, ForumPost.parse({
           id: fpId, possibilityId: p.id, actor: 'system', kind: 'note',
           text: `Constellation complete — amongst this group you have everything you need`
@@ -570,9 +579,41 @@ async function sweepPossibilities(env: Env, actor = 'system',
         await ledgerAppend(env.DB, actor, 'constellation.complete',
           { id: p.id, pairs: pairs.length, aboard });
       }
-      await notifySubscribers(env, p.id, 'quorum',
+      if (!isDemo(p)) await notifySubscribers(env, p.id, 'quorum',
         `Quorum reached: ${p.title} — commitment bound, the council chamber is open`,
         `https://springforth.widespread.workers.dev/possibilities#${p.id}`);
+      continue;
+    }
+    // Post-quorum readiness recheck (MKT-03 Q02): a withdrawal after quorum
+    // drops the card below its commitment — record it once, restore when
+    // the shortfall is refilled. Cancelled/completed cards are terminal.
+    if (eff === 'quorum') {
+      const count = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x)).length;
+      const met = quorumMet(p, nodes, recs, count).met;
+      if (!met && !p.readinessLostAt) {
+        await put(env.DB, 'possibility', p.id, { ...p, readinessLostAt: iso });
+        await ledgerAppend(env.DB, actor, 'possibility.readiness-lost', { id: p.id });
+        if (!isDemo(p)) await notifySubscribers(env, p.id, 'readiness-lost',
+          `Readiness lost: ${p.title} — a commitment dropped out after quorum`,
+          `https://springforth.widespread.workers.dev/possibilities#${p.id}`);
+      } else if (met && p.readinessLostAt) {
+        await put(env.DB, 'possibility', p.id, { ...p, readinessLostAt: undefined });
+        await ledgerAppend(env.DB, actor, 'possibility.readiness-restored', { id: p.id });
+      }
+      continue;
+    }
+    // Early warning (MKT-03 Field Notes): active/draft cards approaching
+    // their fallback deadline below quorum get one at-risk signal so the
+    // organizer can switch plans before the commitment lapses.
+    if ((eff === 'active' || eff === 'draft') && !p.riskNotifiedAt) {
+      const count = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x)).length;
+      if (shortfallRisk(p, nodes, recs, count, now).atRisk) {
+        await put(env.DB, 'possibility', p.id, { ...p, riskNotifiedAt: iso });
+        await ledgerAppend(env.DB, actor, 'possibility.at-risk', { id: p.id });
+        if (!isDemo(p)) await notifySubscribers(env, p.id, 'at-risk',
+          `At risk: ${p.title} — quorum unlikely before the fallback deadline`,
+          `https://springforth.widespread.workers.dev/possibilities#${p.id}`);
+      }
     }
   }
   // Assurance pledges ride the same lifecycle: pending → bound at quorum,
@@ -1295,30 +1336,33 @@ export default {
           listWhere<PlanNode>(env.DB, 'plannode', "json_extract(json,'$.kind') IN ('need','action')"),
           list<ExternalPlan>(env.DB, 'plan'), ledgerTail(env.DB, 40),
         ]);
+        const real = poss.filter((p) => !isDemo(p));
+        const realParts = parts.filter(countsForQuorum);
         if (url.searchParams.get('format') === 'json')
-          return json({ possibilities: poss.length, nodes: nodes.length, plans: plans.length, overlaps: recs.length });
+          return json({ possibilities: real.length, demo: poss.length - real.length,
+            nodes: nodes.length, plans: plans.length, overlaps: recs.length });
         const rallied = new Set(recs
           .filter((r) => r.kind === 'complement' && (r.status === 'confirmed' || r.status === 'coordinated'))
           .map((r) => r.nodeIds[0]));
         const counts = new Map<string, number>();
-        for (const pt of parts) counts.set(pt.possibilityId, (counts.get(pt.possibilityId) ?? 0) + 1);
+        for (const pt of realParts) counts.set(pt.possibilityId, (counts.get(pt.possibilityId) ?? 0) + 1);
         const possById = new Map(poss.map((p) => [p.id, p]));
-        const completed = poss.filter((p) => p.status === 'completed').length;
-        const reached = poss.filter((p) => p.quorumAt || p.status === 'completed').length;
+        const completed = real.filter((p) => p.status === 'completed').length;
+        const reached = real.filter((p) => p.quorumAt || p.status === 'completed').length;
         return page(req, renderLandingPage, {
-          cards: poss.map((p) => ({ possibility: p, participants: counts.get(p.id) ?? 0 })),
+          cards: real.map((p) => ({ possibility: p, participants: counts.get(p.id) ?? 0 })),
           proposedOverlaps: recs.filter((r) => r.status === 'proposed').length,
           unmetNeeds: nodes.filter((n) => isNeed(n) && !rallied.has(n.id)).length,
           actionNodes: nodes.filter((n) => n.kind === 'action'),
           planCount: plans.length,
           ticker: tickerLines(events, possById),
-          participantsTotal: new Set(parts.map((pt) => pt.actor)).size,
-          participantInitials: [...new Set(parts.map((pt) => pt.actor))]
+          participantsTotal: new Set(realParts.map((pt) => pt.actor)).size,
+          participantInitials: [...new Set(realParts.map((pt) => pt.actor))]
             .slice(0, 3).map((a) => a.trim()[0]?.toUpperCase() ?? '·'),
-          placesCount: new Set(poss.map((p) => p.place).filter((x): x is string => !!x)).size,
-          hoursTotal: parts.reduce((s, pt) => s + (pt.hours ?? 0), 0),
+          placesCount: new Set(real.map((p) => p.place).filter((x): x is string => !!x)).size,
+          hoursTotal: realParts.reduce((s, pt) => s + (pt.hours ?? 0), 0),
           completedCount: completed,
-          quorumRate: poss.length ? Math.round((reached / poss.length) * 100) : 0,
+          quorumRate: real.length ? Math.round((reached / real.length) * 100) : 0,
           lang: langFrom(url, req.headers.get('cookie')),
         });
       }
@@ -1383,7 +1427,7 @@ export default {
                 nodes, overlaps: recs,
                 signals,
                 possibilities: poss.map((p) => {
-                  const mine = parts.filter((x) => x.possibilityId === p.id);
+                  const mine = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x));
                   const qu = quorumMet(p, nodes, recs, mine.length);
                   return { id: p.id, title: p.title, status: effectiveStatus(p),
                     deadline: p.deadline, participants: mine.length,
@@ -2909,7 +2953,7 @@ export default {
           nodes, overlaps: recs,
           signals: await list<Signal>(env.DB, 'signal'),
           possibilities: poss.map((p) => {
-            const mine = parts.filter((x) => x.possibilityId === p.id);
+            const mine = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x));
             const q = quorumMet(p, nodes, recs, mine.length);
             return { id: p.id, title: p.title, status: effectiveStatus(p),
               deadline: p.deadline, participants: mine.length,
@@ -2983,8 +3027,15 @@ export default {
           const p = Possibility.parse({
             id: pid, title: b.title, description: String(b.description ?? ''),
             declarerId: String(b.declarerId ?? b.actor ?? ''),
-            place: b.place, timeStart: b.timeStart, timeEnd: b.timeEnd,
-            deadline: b.deadline, minParticipants: Number(b.minParticipants ?? 0),
+            place: b.place, timeStart: normDate(b.timeStart), timeEnd: normDate(b.timeEnd),
+            // Date inputs post YYYY-MM-DD or '' — normalize to full ISO
+            // or undefined before the schema's datetime() check.
+            deadline: normDate(b.deadline),
+            minParticipants: Number(b.minParticipants ?? 0),
+            // Organizer's last viable switch date — the sweep fires one
+            // at-risk notice if quorum is still unmet past it.
+            fallbackDeadline: normDate(b.fallbackDeadline),
+            demo: b.demo === true ? true : undefined,
             ...(Object.values(brief).some(Boolean) ? { brief } : {}),
             maxParticipants: b.maxParticipants ? Number(b.maxParticipants) : undefined,
             householdsProtected: b.householdsProtected ? Number(b.householdsProtected) : undefined,
@@ -3106,7 +3157,7 @@ export default {
           // (cover ≥0.5 or quorum) — counts always public, per the GDD deck.
           const cards = viewerDeck(scoped, passes, viewer).map((p) => {
             const status = effectiveStatus(p, now);
-            const myParts = parts.filter((x) => x.possibilityId === p.id);
+            const myParts = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x));
             const q = quorumMet(p, nodes, recs, myParts.length);
             const s = scoreCard(p, { nodes, overlaps: recs, participants: parts, edges, viewer, now, vec });
             const revealed = identitiesRevealed(p, s.cover, status);
@@ -3164,7 +3215,7 @@ export default {
               parts.some((x) => x.possibilityId === p.id && x.actor === me))
               .map((p) => p.place?.toLowerCase()).filter(Boolean));
             for (const c of cards) {
-              const mine = parts.filter((x) => x.possibilityId === c.id);
+              const mine = parts.filter((x) => x.possibilityId === c.id && countsForQuorum(x));
               const myJoin = mine.find((x) => x.actor === me);
               const myInterest = interests.find((i) => i.possibilityId === c.id && i.actor === me);
               // Since-engagement markers: compare the card's audit trail
@@ -3217,7 +3268,7 @@ export default {
           const nodes = (await list<PlanNode>(env.DB, 'plannode')).filter((n) => n.possibilityId === p.id);
           const recs = await list<OverlapRecord>(env.DB, 'overlap');
           const status = effectiveStatus(p);
-          const mine = parts.filter((x) => x.possibilityId === p.id);
+          const mine = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x));
           const s = scoreCard(p, {
             nodes, overlaps: recs, participants: parts,
             edges: trustEdges(apps), now: Date.now(),
@@ -3255,11 +3306,28 @@ export default {
             : await req.json() as Record<string, unknown>;
           const actor = String(b.actor ?? '');
           if (!actor) return err('actor required');
+          const partId = `part-${p.id}-${actor.toLowerCase().replace(/\W+/g, '-')}`;
+          const existing = await get<Participation>(env.DB, 'participation', partId);
+          const rejoinable = ['active', 'draft', 'quorum'].includes(effectiveStatus(p));
+          if (existing?.withdrewAt && rejoinable) {
+            // Rejoin after withdrawing — clear the marker, recount toward
+            // quorum, and let the sweep fire the quorum transition again.
+            const re = { ...existing, withdrewAt: undefined };
+            await put(env.DB, 'participation', partId, re);
+            await ledgerAppend(env.DB, actor, 'possibility.joined', { id: p.id, rejoin: true });
+            await sweepPossibilities(env, actor);
+            const wantsHtml = ct.includes('form') || (req.headers.get('accept') ?? '').includes('text/html');
+            return wantsHtml
+              ? new Response(null, { status: 303, headers: { location: '/possibilities' } })
+              : json(re, 200);
+          }
+          if (existing && !existing.withdrewAt)
+            return err('already joined', 409);
           if (effectiveStatus(p) !== 'active' && effectiveStatus(p) !== 'draft')
             return err(`possibility is ${effectiveStatus(p)}`, 409);
           if (p.maxParticipants) {
             const count = (await list<Participation>(env.DB, 'participation'))
-              .filter((x) => x.possibilityId === p.id).length;
+              .filter((x) => x.possibilityId === p.id && countsForQuorum(x)).length;
             if (count >= p.maxParticipants) return err('possibility is full', 409);
           }
           const iso = new Date().toISOString();
@@ -3274,7 +3342,7 @@ export default {
             }));
           }
           const part = Participation.parse({
-            id: `part-${p.id}-${actor.toLowerCase().replace(/\W+/g, '-')}`,
+            id: partId,
             possibilityId: p.id, actor, bringingNodeId, at: iso,
             hours: b.hours ? Number(b.hours) : undefined,
           });
@@ -3285,6 +3353,31 @@ export default {
           return wantsHtml
             ? new Response(null, { status: 303, headers: { location: '/possibilities' } })
             : json(part, 201);
+        }
+        // Leave — withdraws a participation without deleting it (the
+        // ledger keeps the audit trail). Post-quorum withdrawals mark the
+        // card readiness-lost at the next sweep; the participation can be
+        // rejoined while the card is still rejoinable.
+        if (req.method === 'POST' && seg[2] === 'leave') {
+          const ct = req.headers.get('content-type') ?? '';
+          const b = ct.includes('form')
+            ? Object.fromEntries((await req.formData()).entries())
+            : await req.json() as Record<string, unknown>;
+          const actor = String(b.actor ?? '');
+          if (!actor) return err('actor required');
+          const partId = `part-${p.id}-${actor.toLowerCase().replace(/\W+/g, '-')}`;
+          const part = await get<Participation>(env.DB, 'participation', partId);
+          if (!part || part.withdrewAt) return err('not a participant', 404);
+          const iso = new Date().toISOString();
+          const next = { ...part, withdrewAt: iso, withdrawReason: String(b.reason ?? '') || undefined };
+          await put(env.DB, 'participation', partId, next);
+          await ledgerAppend(env.DB, actor, 'possibility.left',
+            { id: p.id, reason: next.withdrawReason });
+          await sweepPossibilities(env, actor);   // may flag readiness-lost
+          const wantsHtml = ct.includes('form') || (req.headers.get('accept') ?? '').includes('text/html');
+          return wantsHtml
+            ? new Response(null, { status: 303, headers: { location: '/possibilities' } })
+            : json(next);
         }
         // Verified-context refresh — pulls live open datasets (endorsed
         // hackathon sources) and merges them onto the card. Context is
@@ -3594,6 +3687,141 @@ export default {
           return wantsHtml
             ? new Response(null, { status: 303, headers: { location: `/possibilities#${p.id}` } })
             : json(d, 201);
+        }
+        // Disruption record (MKT-03 Q02): post-quorum, readiness events
+        // get named — dropout, resource-lost, reschedule, rescope, cancel.
+        // The declarer files them; council-seated actors can too once the
+        // chamber is open. 'cancel' also sets cancelledAt → the sweep
+        // flips the card to 'cancelled' (a decision, not a lapsed clock).
+        if (req.method === 'POST' && seg[2] === 'disrupt') {
+          const ct = req.headers.get('content-type') ?? '';
+          const b = ct.includes('form')
+            ? Object.fromEntries((await req.formData()).entries())
+            : await req.json() as Record<string, unknown>;
+          const actor = String(b.actor ?? '');
+          const kind = String(b.kind ?? 'note');
+          if (!actor) return err('actor required');
+          if (!(DisruptionKind.options as readonly string[]).includes(kind))
+            return err(`kind must be ${DisruptionKind.options.join('|')}`);
+          const eff = effectiveStatus(p);
+          if (eff === 'expired' || eff === 'cancelled')
+            return err(`possibility is ${eff}`, 409);
+          const seated = (await listWhere<CouncilSeat>(env.DB, 'council-seat',
+            "json_extract(json,'$.possibilityId') = ?", p.id))
+            .some((s) => s.actor === actor);
+          if (actor !== p.declarerId && !seated)
+            return err('disruptions are filed by the declarer or the council', 403);
+          const iso = new Date().toISOString();
+          const d = Disruption.parse({
+            id: `dis-${p.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            possibilityId: p.id, kind: kind as DisruptionKind, actor,
+            note: String(b.note ?? '').slice(0, 1000),
+            previousScope: typeof b.previousScope === 'string' ? b.previousScope.slice(0, 2000) : undefined,
+            decisionId: typeof b.decisionId === 'string' ? b.decisionId : undefined,
+            at: iso,
+          });
+          await put(env.DB, 'disruption', d.id, d);
+          await ledgerAppend(env.DB, actor, `disruption.${kind}`,
+            { id: d.id, possibilityId: p.id });
+          if (kind === 'cancel') {
+            await put(env.DB, 'possibility', p.id, { ...p, cancelledAt: iso });
+            await sweepPossibilities(env, actor);
+            if (!isDemo(p)) await notifySubscribers(env, p.id, 'cancelled',
+              `Cancelled: ${p.title}`, `https://springforth.widespread.workers.dev/possibilities#${p.id}`);
+          }
+          const wantsHtml = ct.includes('form') || (req.headers.get('accept') ?? '').includes('text/html');
+          return wantsHtml
+            ? new Response(null, { status: 303, headers: { location: `/possibilities#${p.id}` } })
+            : json(d, 201);
+        }
+        // Rescope (MKT-03: reduce scope / reschedule post-quorum) — the
+        // declarer or a council seat revises targets; the previous scope
+        // is snapshotted into a 'rescope' Disruption so the change and
+        // what it replaced are both on the ledger. Sponsors then direct
+        // bound pledges via /pledges/:id/disposition.
+        if (req.method === 'POST' && seg[2] === 'rescope') {
+          const b = await req.json() as Record<string, unknown>;
+          const actor = String(b.actor ?? '');
+          if (!actor) return err('actor required');
+          const eff = effectiveStatus(p);
+          if (eff === 'expired' || eff === 'completed' || eff === 'cancelled')
+            return err(`possibility is ${eff}`, 409);
+          const seated = (await listWhere<CouncilSeat>(env.DB, 'council-seat',
+            "json_extract(json,'$.possibilityId') = ?", p.id))
+            .some((s) => s.actor === actor);
+          if (actor !== p.declarerId && !seated)
+            return err('rescope is declarer or council only', 403);
+          const previousScope = JSON.stringify({
+            minParticipants: p.minParticipants, maxParticipants: p.maxParticipants,
+            deadline: p.deadline, timeStart: p.timeStart, timeEnd: p.timeEnd,
+            fallbackDeadline: p.fallbackDeadline,
+          });
+          const next = Possibility.parse({
+            ...p,
+            minParticipants: b.minParticipants != null ? Number(b.minParticipants) : p.minParticipants,
+            maxParticipants: b.maxParticipants != null ? Number(b.maxParticipants) : p.maxParticipants,
+            deadline: normDate(b.deadline) ?? p.deadline,
+            timeStart: normDate(b.timeStart) ?? p.timeStart,
+            timeEnd: normDate(b.timeEnd) ?? p.timeEnd,
+            fallbackDeadline: normDate(b.fallbackDeadline) ?? p.fallbackDeadline,
+          });
+          const iso = new Date().toISOString();
+          await put(env.DB, 'possibility', p.id, next);
+          const d = Disruption.parse({
+            id: `dis-${p.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            possibilityId: p.id, kind: 'rescope', actor,
+            note: String(b.note ?? '').slice(0, 1000),
+            previousScope, at: iso,
+          });
+          await put(env.DB, 'disruption', d.id, d);
+          await ledgerAppend(env.DB, actor, 'disruption.rescope',
+            { id: d.id, possibilityId: p.id });
+          await sweepPossibilities(env, actor);   // quorum math may have moved
+          return json({ possibility: next, disruption: d });
+        }
+        // Readiness recheck — forces the post-quorum quorum test now
+        // rather than waiting for the sweep. Read-only; anyone aboard or
+        // seated can call it.
+        if (req.method === 'POST' && seg[2] === 'recheck') {
+          const b = await req.json().catch(() => ({})) as Record<string, unknown>;
+          const actor = String(b.actor ?? 'system');
+          const nodes = (await listWhere<PlanNode>(env.DB, 'plannode',
+            "json_extract(json,'$.possibilityId') = ?", p.id));
+          const recs = await list<OverlapRecord>(env.DB, 'overlap');
+          const parts = await list<Participation>(env.DB, 'participation');
+          const count = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x)).length;
+          const detail = readinessDetail(p, nodes, recs, count);
+          await sweepPossibilities(env, actor);   // applies readinessLostAt as needed
+          const after = await get<Possibility>(env.DB, 'possibility', p.id);
+          return json({ ...detail, readinessLostAt: after?.readinessLostAt ?? null });
+        }
+        // Mobilization advance (MKT-03 pre-start gap): earmarked funds for
+        // a named prerequisite — not quorum-conditional like a pledge.
+        if (req.method === 'POST' && seg[2] === 'advance') {
+          const b = await req.json() as Record<string, unknown>;
+          const sponsor = String(b.sponsor ?? '');
+          if (!sponsor) return err('sponsor required');
+          const amount = Number(b.amount), currency = String(b.currency ?? '');
+          if (!Number.isFinite(amount) || amount <= 0 || !currency)
+            return err('positive amount and currency required');
+          if (b.needNodeId) {
+            const need = await get<PlanNode>(env.DB, 'plannode', String(b.needNodeId));
+            if (!need || need.possibilityId !== p.id)
+              return err('needNodeId must name a node on this card', 400);
+          }
+          const iso = new Date().toISOString();
+          const a = Advance.parse({
+            id: `adv-${p.id}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            possibilityId: p.id,
+            needNodeId: b.needNodeId ? String(b.needNodeId) : undefined,
+            sponsor, holder: b.holder ? String(b.holder) : undefined,
+            amount, currency, purpose: String(b.purpose ?? '').slice(0, 300),
+            state: 'offered', stateAt: iso, at: iso,
+          });
+          await put(env.DB, 'advance', a.id, a);
+          await ledgerAppend(env.DB, sponsor, 'advance.offered',
+            { id: a.id, possibilityId: p.id, amount, currency });
+          return json(a, 201);
         }
         // Completion report (Bloom Action Report pattern): summary/evidence/
         // learnings recorded on the card; `nextNeeds` — "what support would
@@ -4633,6 +4861,87 @@ export default {
       }
       if (req.method === 'GET' && seg[0] === 'pledges')
         return json({ pledges: await list<Pledge>(env.DB, 'pledge') });
+      if (req.method === 'GET' && seg[0] === 'advances')
+        return json({ advances: await list<Advance>(env.DB, 'advance') });
+      if (req.method === 'GET' && seg[0] === 'disruptions')
+        return json({ disruptions: await list<Disruption>(env.DB, 'disruption') });
+      // Advance state transitions — offered → held → disbursed →
+      // spent|returned (advanceCan). 'spent' requires use-evidence — the
+      // MKT-03 "what confirms the resource was used" field.
+      if (req.method === 'POST' && seg[0] === 'advances' && seg[2] === 'state') {
+        const a = await get<Advance>(env.DB, 'advance', seg[1] ?? '');
+        if (!a) return err('advance not found', 404);
+        const b = await req.json() as Record<string, unknown>;
+        const actor = String(b.actor ?? '');
+        if (!actor) return err('actor required');
+        if (actor !== a.sponsor && actor !== a.holder)
+          return err('only the sponsor or holder moves an advance', 403);
+        const to = String(b.to ?? '');
+        if (!advanceCan(a.state, to as never))
+          return err(`cannot move ${a.state} → ${to}`, 409);
+        if (to === 'spent' && !String(b.evidence ?? '').trim())
+          return err('spent requires evidence of use', 400);
+        const next = Advance.parse({
+          ...a, state: to, stateAt: new Date().toISOString(),
+          evidence: String(b.evidence ?? a.evidence).slice(0, 1000),
+        });
+        await put(env.DB, 'advance', a.id, next);
+        await ledgerAppend(env.DB, actor, `advance.${to}`,
+          { id: a.id, possibilityId: a.possibilityId });
+        return json(next);
+      }
+      // Resolve a disruption — declarer or council marks it handled;
+      // the resolution (and who) lands on the ledger.
+      if (req.method === 'POST' && seg[0] === 'disruptions' && seg[2] === 'resolve') {
+        const d = await get<Disruption>(env.DB, 'disruption', seg[1] ?? '');
+        if (!d) return err('disruption not found', 404);
+        if (d.resolvedAt) return err('already resolved', 409);
+        const b = await req.json() as Record<string, unknown>;
+        const actor = String(b.actor ?? '');
+        if (!actor) return err('actor required');
+        const p = await get<Possibility>(env.DB, 'possibility', d.possibilityId);
+        const seated = p ? (await listWhere<CouncilSeat>(env.DB, 'council-seat',
+          "json_extract(json,'$.possibilityId') = ?", p.id))
+          .some((s) => s.actor === actor) : false;
+        if (!p || (actor !== p.declarerId && !seated))
+          return err('resolution is declarer or council only', 403);
+        const next = Disruption.parse({
+          ...d, resolvedAt: new Date().toISOString(),
+          decisionId: typeof b.decisionId === 'string' ? b.decisionId : d.decisionId,
+        });
+        await put(env.DB, 'disruption', d.id, next);
+        await ledgerAppend(env.DB, actor, 'disruption.resolved',
+          { id: d.id, possibilityId: d.possibilityId, kind: d.kind });
+        return json(next);
+      }
+      // Pledge disposition (MKT-03: "what happens to existing
+      // contributions?" after a rescope/disruption). The pledger picks:
+      // hold, release-on-delivery, or refund. 'refund' moves a bound or
+      // pending pledge to refunded now.
+      if (req.method === 'POST' && seg[0] === 'pledges' && seg[2] === 'disposition') {
+        const pl = await get<Pledge>(env.DB, 'pledge', seg[1] ?? '');
+        if (!pl) return err('pledge not found', 404);
+        const b = await req.json() as Record<string, unknown>;
+        const actor = String(b.actor ?? '');
+        if (actor !== pl.pledger)
+          return err('only the pledger sets disposition', 403);
+        const d = String(b.disposition ?? '');
+        if (!['hold', 'release-on-delivery', 'refund'].includes(d))
+          return err('disposition must be hold|release-on-delivery|refund');
+        const iso = new Date().toISOString();
+        const next = Pledge.parse({
+          ...pl, disposition: d as Pledge['disposition'],
+          ...(d === 'refund' && (pl.state === 'pending' || pl.state === 'bound')
+            ? { state: 'refunded', stateAt: iso } : {}),
+        });
+        await put(env.DB, 'pledge', pl.id, next);
+        await ledgerAppend(env.DB, actor, 'pledge.disposition',
+          { id: pl.id, possibilityId: pl.possibilityId, disposition: d });
+        if (next.state !== pl.state)
+          await ledgerAppend(env.DB, actor, `pledge.${next.state}`,
+            { id: pl.id, possibilityId: pl.possibilityId });
+        return json(next);
+      }
       // ── Council + forum — deliberation scoped to a live card ───────
       // Verifiers self-seat on quorum/completed cards; sponsors seat via
       // bound pledge (sweepPossibilities); declarer/participants auto-seat.

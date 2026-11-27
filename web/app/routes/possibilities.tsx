@@ -28,6 +28,7 @@ export function meta() {
 const STATUS_FILTERS: Array<[string, string]> = [
 	["", "deck.all"], ["active", "deck.building"], ["quorum", "deck.quorum"],
 	["completed", "deck.completed"], ["draft", "deck.f.draft"], ["expired", "deck.f.expired"],
+	["cancelled", "deck.f.cancelled"],
 ];
 
 const field =
@@ -46,9 +47,9 @@ export default function Possibilities({ loaderData }: Route.ComponentProps) {
 
 	// Compost — expired cards leave the default deck (creative destruction);
 	// the Expired filter + deep links keep them reachable for audit.
-	const compostedCount = cards.filter((c) => c.status === "expired").length;
+	const compostedCount = cards.filter((c) => c.status === "expired" || c.status === "cancelled").length;
 	const filtered = status ? cards.filter((c) => c.status === status)
-		: cards.filter((c) => c.status !== "expired");
+		: cards.filter((c) => c.status !== "expired" && c.status !== "cancelled");
 	const searched = q
 		? filtered.filter((c) => `${c.title} ${c.place ?? ""}`.toLowerCase().includes(q.toLowerCase()))
 		: filtered;

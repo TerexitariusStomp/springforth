@@ -1,5 +1,6 @@
 import { Donation, FundingRound, Possibility, Participation, Pledge, Appreciation, ImpactClaim, OracleCheck, RetroBallot, RetroRound, GovernanceBallot, GovernanceParam, GovernanceProposal } from './core';
-import { mutualWeight, type TrustEdge, PlanNode, OverlapRecord, effectiveStatus, quorumMet, eigenTrust } from './coordination';
+
+import { mutualWeight, type TrustEdge, PlanNode, OverlapRecord, effectiveStatus, quorumMet, countsForQuorum, eigenTrust } from './coordination';
 
 // ── index.ts ────────────────────────────────────────
 
@@ -225,10 +226,10 @@ export function refreshPledge(
 ): Pledge {
   const eff = effectiveStatus(possibility, now);
   if (pledge.state === 'pending') {
-    const count = ctx.participations.filter((p) => p.possibilityId === possibility.id).length;
+    const count = ctx.participations.filter((p) => p.possibilityId === possibility.id && countsForQuorum(p)).length;
     if (quorumMet(possibility, ctx.nodes, ctx.overlaps, count).met || eff === 'quorum' || eff === 'completed')
       return { ...pledge, state: 'bound', stateAt: new Date(now).toISOString() };
-    if (eff === 'expired')
+    if (eff === 'expired' || eff === 'cancelled')
       return { ...pledge, state: 'refunded', stateAt: new Date(now).toISOString() };
   }
   if (pledge.state === 'bound' && eff === 'completed')

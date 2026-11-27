@@ -1,6 +1,11 @@
 import type { Appreciation, AssuranceCredit, Pass, Participation, Possibility, PossibilityStatus } from './core';
 import type { OverlapRecord, PlanNode } from './graph.ts';
 
+// What counts toward quorum: not withdrawn, not a seeded demo row — a
+// demo- actor must not tip a real card's commitment math (MKT-03).
+export const countsForQuorum = (x: Participation) =>
+  !x.withdrewAt && !x.demo && !x.actor.startsWith('demo-');
+
 // Possibility engine — the Crowdsurfing GDD's core loop as pure functions:
 //   declare → opt-in participation → quorum (all required needs met +
 //   min participants) → group coordination →
@@ -20,6 +25,9 @@ const DAY = 86_400_000;
 export function effectiveStatus(p: Possibility, now = Date.now()): PossibilityStatus {
   if (p.status === 'completed') return 'completed';   // terminal — a filed
                                                       // report never reverts
+  if (p.status === 'cancelled' || p.cancelledAt) return 'cancelled';  // an
+                                                      // organizer decision,
+                                                      // not a lapsed deadline
   if (p.status === 'quorum')
     return p.timeEnd && Date.parse(p.timeEnd) <= now ? 'completed' : 'quorum';
   if (p.status === 'expired') return 'expired';
@@ -180,7 +188,7 @@ export function scoreCard(
 ): { score: number; trust: number; urgency: number; cover: number; tipping: boolean } {
   const now = ctx.now ?? Date.now();
   const actors = [p.declarerId,
-    ...ctx.participants.filter((x) => x.possibilityId === p.id).map((x) => x.actor)];
+    ...ctx.participants.filter((x) => x.possibilityId === p.id && countsForQuorum(x)).map((x) => x.actor)];
   const others = ctx.viewer ? actors.filter((a) => a !== ctx.viewer) : actors;
   // Personalized EigenTrust vector seeded at the viewer (uniform otherwise)
   // — transitive trust, not just direct mutual edges.
@@ -201,7 +209,7 @@ export function scoreCard(
   // KCL Pledgebank finding: ~30% of target is the empirical tipping point —
   // commitment accelerates past it. Composite progress = mean(participants,
   // cover) fractions.
-  const partCount = ctx.participants.filter((x) => x.possibilityId === p.id).length;
+  const partCount = ctx.participants.filter((x) => x.possibilityId === p.id && countsForQuorum(x)).length;
   const partFrac = p.minParticipants
     ? Math.min(1, partCount / p.minParticipants) : 1;
   const progress = (partFrac + cover) / 2;

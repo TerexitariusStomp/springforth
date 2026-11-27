@@ -26,7 +26,7 @@ const toneFor = (status: string, pct: number) =>
 		? "border-info-bright/50"
 		: status === "completed"
 			? "border-coral/60"
-			: status === "expired"
+			: status === "expired" || status === "cancelled"
 				? "border-line opacity-80"
 				: pct >= 80
 					? "border-gold-mid/60"

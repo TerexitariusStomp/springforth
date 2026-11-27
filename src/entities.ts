@@ -25,6 +25,8 @@ export const PossibilityStatus = z.enum([
   'quorum',     // thresholds met — group coordination activated
   'completed',  // event happened (timeEnd passed post-quorum)
   'expired',    // deadline passed without quorum
+  'cancelled',  // organizer/council decided not to run — distinct from
+                // demurrage: an explicit decision, not a lapsed deadline
 ]);
 export type PossibilityStatus = z.infer<typeof PossibilityStatus>;
 
@@ -50,6 +52,17 @@ export const Possibility = z.object({
   timeStart: z.string().datetime().optional(),
   timeEnd: z.string().datetime().optional(),
   deadline: z.string().datetime().optional(), // quorum by this date
+  // The organizer's last viable switch date — the MKT-03 "cost of
+  // waiting": if quorum is still unmet here, the sweep fires one
+  // `possibility.atrisk` notice so the declarer can still change plans.
+  fallbackDeadline: z.string().datetime().optional(),
+  riskNotifiedAt: z.string().datetime().optional(),   // at-risk fired once
+  // Post-quorum readiness loss — set when a recheck finds a required need
+  // uncoordinated or participants below minimum after quorum; cleared on
+  // recovery. Rendered as "readiness lost", never reverts the card.
+  readinessLostAt: z.string().datetime().optional(),
+  cancelledAt: z.string().datetime().optional(),      // → status 'cancelled'
+  demo: z.boolean().optional(),    // seeded/demo card — excluded from public counts
   minParticipants: z.number().int().min(0).default(0),
   status: PossibilityStatus.default('draft'),
   quorumAt: z.string().datetime().optional(),
@@ -121,6 +134,12 @@ export const Participation = z.object({
   // organic-rate and relation-type analysis. Optional; absence = unknown.
   source: z.enum(['organic', 'referral', 'direct', 'ops']).optional(),
   relation: z.enum(['known', 'vouched', 'stranger']).optional(),
+  // Dropout — the participant stepped back (the MKT-03 "skipper falls
+  // ill" case). Withdrawn rows stop counting toward quorum everywhere,
+  // including post-quorum readiness rechecks.
+  withdrewAt: z.string().datetime().optional(),
+  withdrawReason: z.string().optional(),
+  demo: z.boolean().optional(),
   at: z.string().datetime(),
 });
 export type Participation = z.infer<typeof Participation>;
@@ -399,6 +418,7 @@ export const Donation = z.object({
   currency: z.string().min(1),
   settlement: z.enum(['pledged', 'settled']).default('pledged'),
   settlementRef: z.string().optional(),   // tx hash / OC expense id / CAV receipt
+  demo: z.boolean().optional(),
   at: z.string().datetime(),
 });
 export type Donation = z.infer<typeof Donation>;
@@ -418,8 +438,74 @@ export const Pledge = z.object({
   currency: z.string().min(1),
   state: PledgeState.default('pending'),
   stateAt: z.string().datetime(),
+  // Post-rescope sponsor directive (MKT-03: "what happens to existing
+  // contributions?") — after a scope change each bound pledger chooses:
+  // hold the commitment as-is, release it only on filed delivery, or
+  // refund. Recorded; the refund transition itself stays ledger-typed.
+  disposition: z.enum(['hold', 'release-on-delivery', 'refund']).optional(),
+  demo: z.boolean().optional(),
 });
 export type Pledge = z.infer<typeof Pledge>;
+
+export const AdvanceState = z.enum([
+  'offered',    // sponsor committed — money not yet placed
+  'held',       // a named holder has the funds (supplier / delivery org /
+                // community contact — recorded, never custodied)
+  'disbursed',  // released to the recipient for the named purpose
+  'spent',      // evidence of use recorded — the boat was actually booked
+  'returned',   // unused funds went back to the sponsor
+]);
+export type AdvanceState = z.infer<typeof AdvanceState>;
+
+// Mobilization advance (MKT-03 pre-start gap): a pledge binds only at
+// quorum, so it can never fund the boat needed to *reach* quorum. An
+// advance is earmarked to one named prerequisite (usually a required
+// need node), is not quorum-conditional, and every state change is
+// ledger-attributed — "who paid up front, when could the crew use it,
+// what confirms the resource was used" is answerable from the trail.
+export const Advance = z.object({
+  id: z.string().min(1),
+  possibilityId: z.string().min(1),
+  needNodeId: z.string().optional(),        // the named prerequisite
+  sponsor: z.string().min(1),
+  holder: z.string().optional(),            // who holds the funds meanwhile
+  amount: z.number().positive(),
+  currency: z.string().min(1),
+  purpose: z.string().default(''),          // e.g. 'boat hire'
+  state: AdvanceState.default('offered'),
+  stateAt: z.string().datetime(),
+  evidence: z.string().default(''),         // use-evidence note/uri on 'spent'
+  demo: z.boolean().optional(),
+  at: z.string().datetime(),
+});
+export type Advance = z.infer<typeof Advance>;
+
+export const DisruptionKind = z.enum([
+  'dropout',         // a participant (essential or not) stepped back
+  'resource-lost',   // a confirmed resource is no longer available
+  'reschedule',      // date/window moved
+  'rescope',         // targets/scope revised (records previousScope)
+  'cancel',          // organizer/council called it off
+  'note',            // information-only readiness event
+]);
+export type DisruptionKind = z.infer<typeof DisruptionKind>;
+
+// Post-quorum readiness event (MKT-03: "who rechecks readiness… and what
+// happens to existing contributions?"). Declarer pre-quorum; council-
+// seated post-quorum. A linked CouncilDecision id records how the group
+// resolved it; `previousScope` preserves what changed on rescope.
+export const Disruption = z.object({
+  id: z.string().min(1),
+  possibilityId: z.string().min(1),
+  kind: DisruptionKind,
+  actor: z.string().min(1),
+  note: z.string().default(''),
+  previousScope: z.string().optional(),     // JSON snapshot on rescope
+  decisionId: z.string().optional(),        // linked CouncilDecision
+  resolvedAt: z.string().datetime().optional(),
+  at: z.string().datetime(),
+});
+export type Disruption = z.infer<typeof Disruption>;
 
 // Recurring support via a Superfluid constant-flow stream on Celo.
 // The supporter creates the flow in their own wallet (calldata built by

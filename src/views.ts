@@ -10,6 +10,7 @@ import {
   CouncilSeat, ForumPost, Question, CouncilDecision, Referral, TestCard,
   CommitmentPool, PoolExchange, Voucher, CoordinationEffort,
   OutcomeReport, Exposure, Intervention,
+  Advance, Disruption, Attestation,
   valueCoordinated, roundDemand, endowmentAccrual,
 } from './core';
 import {
@@ -20,12 +21,13 @@ import {
   PlanNode, OverlapRecord,
   isNeed, inferCapital, effectiveStatus, trustEdges,
   earnedRecognition, eigenTrust, successfulCoordinationsPerWeek,
-  resolvePlace, quorumMet,
+  resolvePlace, quorumMet, countsForQuorum,
 } from './coordination';
 import { ecocycleStage, ecocycleTraps } from './data/ecocycle.ts';
 import { enactmentStats } from './data/knowledge.ts';
 import { SOURCES, evidenceBoost } from './oracle';
 import { epochEdges, latestTrustEpoch } from './trustgraph.js';
+import { deliveryFunnel, isDemo } from './delivery.ts';
 import { list, listWhere, ledgerEventsMentioning, ledgerTail, ledgerVerifyIncremental } from './store.js';
 import type { Env } from './index.js';
 
@@ -125,7 +127,12 @@ export async function loadMetrics(env: Env) {
     fundingMaps(env), list<PlanNode>(env.DB, 'plannode'),
   ]);
   const now = Date.now();
-  const statuses = poss.map((p) => ({ p, s: effectiveStatus(p, now) }));
+  // Demo separation (MKT-03): seeded fixtures never pass as real outcomes —
+  // headline counts run on non-demo cards; the demo tally is reported
+  // alongside so the exclusion is auditable, not silent.
+  const demoCount = poss.filter((p) => isDemo(p)).length;
+  const statuses = poss.filter((p) => !isDemo(p))
+    .map((p) => ({ p, s: effectiveStatus(p, now) }));
   const activated = statuses.filter((x) => x.s === 'quorum' || x.s === 'completed').length;
   const completedIds = new Set(statuses.filter((x) => x.s === 'completed').map((x) => x.p.id));
   const completedParts = parts.filter((x) => completedIds.has(x.possibilityId)).length;
@@ -179,13 +186,15 @@ export async function loadMetrics(env: Env) {
   const withEvidence = activatedIds.filter((p) => checkedPoss.has(p.id) || !!p.report).length;
   const completed = statuses.filter((x) => x.s === 'completed').length;
   const payload: Record<string, unknown> = {
-    possibilities: statuses.length, activated, expired: statuses.filter((x) => x.s === 'expired').length,
+    possibilities: statuses.length, demoCards: demoCount,
+    activated, expired: statuses.filter((x) => x.s === 'expired').length,
+    cancelled: statuses.filter((x) => x.s === 'cancelled').length,
     quorumRate: statuses.length ? +(activated / statuses.length).toFixed(3) : 0,
     completionRate: activated ? +(completed / activated).toFixed(3) : 0,
     evidenceCoverage: activated ? +(withEvidence / activated).toFixed(3) : 0,
     appreciationRatio: completedParts ? +(completedApps / completedParts).toFixed(3) : 0,
     coordinationsPerWeek: +(activated / weeks).toFixed(3),
-    successfulCoordinationsPerWeek: successfulCoordinationsPerWeek(poss, apps, now),
+    successfulCoordinationsPerWeek: successfulCoordinationsPerWeek(statuses.map((x) => x.p), apps, now),
     expiringSoon, passesLogged: passes.length,
     complementsConfirmed: recs.filter((r) => r.kind === 'complement' && (r.status === 'confirmed' || r.status === 'coordinated')).length,
     questionResolutionRate: actQs.length
@@ -206,7 +215,7 @@ export async function loadMetrics(env: Env) {
       let scarcityTrapped = 0, rigidityTrapped = 0;
       for (const { p, s } of statuses) {
         stages[ecocycleStage(s)]++;
-        const partCount = parts.filter((x) => x.possibilityId === p.id).length;
+        const partCount = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x)).length;
         const t = ecocycleTraps({
           status: s, quorumMet: quorumMet(p, nodes, recs, partCount).met,
           deadline: p.deadline, hasReport: !!p.report, now,
@@ -216,6 +225,15 @@ export async function loadMetrics(env: Env) {
       }
       return { stages, scarcityTrapped, rigidityTrapped };
     })(),
+    // Delivery funnel (MKT-03 metrics surface): declared → quorum →
+    // delivered → verified, plus on-time rate, sponsor retention and
+    // rescued-share. Demo/seeded cards excluded from every count.
+    delivery: deliveryFunnel({
+      poss, parts, pledges: await list<Pledge>(env.DB, 'pledge'),
+      advances: await list<Advance>(env.DB, 'advance'),
+      disruptions: await list<Disruption>(env.DB, 'disruption'),
+      nodes, checks, attestations: await list<Attestation>(env.DB, 'attestation'),
+    }, now),
     // Participatory knowledge — Vervaeke's fourth kind, derived from the
     // ledger: role-scoped enactments (declared/joined/council/test-ran/
     // test-resolved) on cards that reached quorum. Not a stored claim —
@@ -390,7 +408,7 @@ export async function loadMetrics(env: Env) {
       const acc: Record<string, { committed: number; matched: number; inKind: number; volunteerTime: number; total: number; asked: number; riskAvoided: number; leverage: number; riskPerUnit: number; capitals?: { financial: number; human: number; social: number; natural: number } }> = {};
       let hoursTotal = 0;
       for (const p of poss) {
-        const mine = parts.filter((x) => x.possibilityId === p.id);
+        const mine = parts.filter((x) => x.possibilityId === p.id && countsForQuorum(x));
         const v = valueCoordinated({
           hours: mine.map((x) => x.hours ?? 0).filter((h) => h > 0),
           donations: dons.filter((d) => possByNeed.get(d.needNodeId) === p.id)
@@ -667,6 +685,11 @@ export interface CardConnections {
     measure: string; failState: string; state: string;
     runner?: string; result?: { actor: string; text: string; at: string };
     questionId?: string }[];
+  // Delivery ops — mobilization advances + disruption records on the card.
+  advances?: { id: string; sponsor: string; holder?: string; amount: number;
+    currency: string; purpose: string; state: string; needNodeId?: string }[];
+  disruptions?: { id: string; kind: string; actor: string; note: string;
+    resolvedAt?: string; at: string }[];
   // Viewer-scoped "do I know a nerd" suggestions — filled edge-side by
   // the deck handler (needs the viewer's trust edges), never here.
   suggest?: { actor: string; offer: string; need: string }[];
@@ -680,7 +703,7 @@ export async function loadCardConnections(
     apps: Appreciation[]; interests: Interest[];
   },
 ): Promise<Record<string, CardConnections>> {
-  const [nodes, recs, rounds, dons, pledges, claims, events, seats, posts, apps, interests, questions, decisions, referrals, tests] = await Promise.all([
+  const [nodes, recs, rounds, dons, pledges, claims, events, seats, posts, apps, interests, questions, decisions, referrals, tests, advances, disruptions] = await Promise.all([
     pre?.nodes ?? list<PlanNode>(env.DB, 'plannode'),
     pre?.recs ?? list<OverlapRecord>(env.DB, 'overlap'),
     list<FundingRound>(env.DB, 'round'),
@@ -694,6 +717,8 @@ export async function loadCardConnections(
     list<CouncilDecision>(env.DB, 'decision'),
     list<Referral>(env.DB, 'referral'),
     list<TestCard>(env.DB, 'test'),
+    list<Advance>(env.DB, 'advance'),
+    list<Disruption>(env.DB, 'disruption'),
   ]);
   const out: Record<string, CardConnections> = {};
   for (const card of cards) {
@@ -752,6 +777,13 @@ export async function loadCardConnections(
           action: x.action, measure: x.measure, failState: x.failState,
           state: x.state, runner: x.runner, result: x.result,
           questionId: x.questionId })),
+      advances: advances.filter((a) => a.possibilityId === card.id)
+        .map((a) => ({ id: a.id, sponsor: a.sponsor, holder: a.holder,
+          amount: a.amount, currency: a.currency, purpose: a.purpose,
+          state: a.state, needNodeId: a.needNodeId })),
+      disruptions: disruptions.filter((d) => d.possibilityId === card.id)
+        .map((d) => ({ id: d.id, kind: d.kind, actor: d.actor, note: d.note,
+          resolvedAt: d.resolvedAt, at: d.at })),
       ...(geo ? { geo: { lat: geo.lat, lon: geo.lon } } : {}),
     };
   }

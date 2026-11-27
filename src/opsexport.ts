@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import type { D1Database } from '@cloudflare/workers-types';
 import {
-  AccessExclusion, Amendment, Appreciation, Attestation, BaselineReport,
+  AccessExclusion, Advance, Amendment, Appreciation, Attestation, BaselineReport,
+  Disruption,
   CommitmentPool, CoordinationEffort, CouncilDecision, Dispute, Donation,
   Exit, Exposure, ExternalScore, ForumPost, FundingRound, ImpactClaim,
   Interest, Intervention, OracleCheck, OpsReport, OutcomeReport,
@@ -101,6 +102,8 @@ export interface OpsExportInput {
   questions?: Question[];
   decisions?: CouncilDecision[];
   passes?: Pass[];
+  advances?: Advance[];
+  disruptions?: Disruption[];
   head: { seq: number; hash: string };
   generatedAt: string;
   salt?: string;
@@ -153,7 +156,7 @@ export function buildOpsExport(i: OpsExportInput): {
     const nodes = nodesByPoss.get(p.id) ?? [];
     lines.push({
       type: 'declaration', possibilityId: p.id, actor: ps(p.declarerId),
-      at: p.createdAt, status: p.status,
+      at: p.createdAt, status: p.status, demo: p.demo ?? false,
       threshold: { min: p.minParticipants, max: p.maxParticipants ?? null },
       needs: nodes.filter((n) => n.kind === 'need')
         .map((n) => ({ id: oid(n.id, salt), required: n.required ?? false, category: n.category ?? null })),
@@ -169,7 +172,8 @@ export function buildOpsExport(i: OpsExportInput): {
   for (const c of [...i.participations].sort(byAt)) {
     lines.push({
       type: 'commitment', id: oid(c.id, salt), possibilityId: c.possibilityId,
-      actor: ps(c.actor), at: c.at,
+      actor: ps(c.actor), at: c.at, demo: c.demo ?? false,
+      withdrewAt: c.withdrewAt ?? null,
       bringingNodeId: c.bringingNodeId ? oid(c.bringingNodeId, salt) : null, hours: c.hours ?? null,
       source: c.source ?? null, relation: c.relation ?? null,
     });
@@ -179,7 +183,7 @@ export function buildOpsExport(i: OpsExportInput): {
   // join landed at or before activation.
   for (const p of i.possibilities.filter((x) => x.quorumAt)) {
     const joined = (partsByPoss.get(p.id) ?? [])
-      .filter((c) => c.at <= p.quorumAt!)
+      .filter((c) => c.at <= p.quorumAt! && (!c.withdrewAt || c.withdrewAt > p.quorumAt!))
       .map((c) => ps(c.actor));
     lines.push({
       type: 'quorum', possibilityId: p.id, activated_at: p.quorumAt,
@@ -298,14 +302,15 @@ export function buildOpsExport(i: OpsExportInput): {
     lines.push({
       type: 'match_flow', lane: 'pledge', id: oid(p.id, salt), possibilityId: p.possibilityId,
       needNodeId: p.needNodeId ? oid(p.needNodeId, salt) : null, actor: ps(p.pledger),
-      amount: p.amount, currency: p.currency, state: p.state, at: p.stateAt,
+      amount: p.amount, currency: p.currency, state: p.state,
+      disposition: p.disposition ?? null, demo: p.demo ?? false, at: p.stateAt,
     });
   }
   for (const d of [...i.donations].sort(byAt)) {
     lines.push({
       type: 'match_flow', lane: 'donation', id: oid(d.id, salt), roundId: d.roundId,
       needNodeId: d.needNodeId ? oid(d.needNodeId, salt) : null, actor: ps(d.donor),
-      amount: d.amount, currency: d.currency, state: d.settlement,
+      amount: d.amount, currency: d.currency, state: d.settlement, demo: d.demo ?? false,
       settlementRef: d.settlementRef ?? null, at: d.at,
     });
   }
@@ -561,6 +566,28 @@ export function buildOpsExport(i: OpsExportInput): {
     });
   }
 
+  // delivery ops — mobilization advances (the pre-start funding lane)
+  // + disruption records. Pseudonymized like every other actor field.
+  for (const a of [...(i.advances ?? [])].sort((x, y) => x.stateAt.localeCompare(y.stateAt))) {
+    lines.push({
+      type: 'match_flow', lane: 'advance', id: oid(a.id, salt),
+      possibilityId: a.possibilityId,
+      needNodeId: a.needNodeId ? oid(a.needNodeId, salt) : null,
+      sponsor: ps(a.sponsor), holder: a.holder ? ps(a.holder) : null,
+      amount: a.amount, currency: a.currency, purpose: a.purpose,
+      state: a.state, demo: a.demo ?? false, at: a.stateAt,
+    });
+  }
+  for (const d of [...(i.disruptions ?? [])].sort(byAt)) {
+    lines.push({
+      type: 'disruption', id: oid(d.id, salt), possibilityId: d.possibilityId,
+      kind: d.kind, actor: ps(d.actor), noteHash: d.note ? digest(d.note) : null,
+      previousScopeHash: d.previousScope ? digest(d.previousScope) : null,
+      decisionId: d.decisionId ? oid(d.decisionId, salt) : null,
+      resolvedAt: d.resolvedAt ?? null, at: d.at,
+    });
+  }
+
   // pass summaries — per-card AGGREGATE counts only. Passes are
   // demand-shape data, never identity: the viewer-scoped privacy
   // invariant holds in the export (no actor field exists here).
@@ -771,6 +798,11 @@ const ENTITY_READS: [kind: string, where?: string][] = [
   ['question'],
   ['council-decision'],
   ['pass'],
+  // Delivery ops — MKT-03 lanes: mobilization advances + disruption
+  // records. Marked records, never silently dropped (demo rows carry
+  // their flag through).
+  ['advance'],
+  ['disruption'],
 ];
 
 // One atomic read transaction: head + every entity table in a single
@@ -912,6 +944,7 @@ export async function refreshOpsExport(
     clcTracks, tests, opsReports, efforts, baselines, readouts, disputes, anchors,
     outcomes, exposures, interventions, exits, accessExclusions, amendments,
     referrals, interests, questions, decisions, passes,
+    advances, disruptions,
   ] = rows as [
     Possibility[], Participation[], PlanNode[], Appreciation[], Attestation[],
     OracleCheck[], ForumPost[], ImpactClaim[], Pledge[], Donation[],
@@ -922,6 +955,7 @@ export async function refreshOpsExport(
     Readout[], Dispute[], AnchorRow[],
     OutcomeReport[], Exposure[], Intervention[], Exit[], AccessExclusion[],
     Amendment[], Referral[], Interest[], Question[], CouncilDecision[], Pass[],
+    Advance[], Disruption[],
   ];
 
   const { payload, manifest } = buildOpsExport({
@@ -931,6 +965,7 @@ export async function refreshOpsExport(
     clcTracks, tests, opsReports, efforts, baselines, readouts, disputes, anchors,
     outcomes, exposures, interventions, exits, accessExclusions, amendments,
     referrals, interests, questions, decisions, passes,
+    advances, disruptions,
     head: { seq, hash: headHash }, generatedAt,
     salt: await exportSalt(env),
     build: env.BUILD_ID,

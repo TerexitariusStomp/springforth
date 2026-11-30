@@ -156,7 +156,7 @@ describe('ops export', () => {
 
   it('manifest carries revision and build stamp', () => {
     const { manifest } = buildOpsExport({ ...fixture(), build: 'd0f6bf3' });
-    expect(manifest.revision).toBe('v1.6');
+    expect(manifest.revision).toBe('v1.7');
     expect(manifest.build).toBe('d0f6bf3');
     expect(buildOpsExport(fixture()).manifest.build).toBeNull();
   });
@@ -327,5 +327,145 @@ describe('ops export', () => {
     const c = lines.find((l) => l.type === 'commitment')!;
     expect(c.source).toBe('referral');
     expect(c.relation).toBe('vouched');
+  });
+
+  it('v1.7: attesterCount is namespaced per lane — no actor/claim collision', () => {
+    // The 2026-11 synthetic case: an appreciation target that collides
+    // with a claim id must not count toward the claim's attesters.
+    const i = fixture();
+    i.appreciations = [
+      { id: 'ap-1', fromActor: 'x1', toActor: 'clm-1', at: T },
+      { id: 'ap-2', fromActor: 'x2', toActor: 'clm-1', at: T },
+    ] as OpsExportInput['appreciations'];
+    i.attestations = [
+      { id: 'att-1', claimId: 'clm-1', attester: 'eve', schemaRef: 's', payload: '{}', at: T },
+    ] as OpsExportInput['attestations'];
+    const lines = linesOf(buildOpsExport(i).body);
+    const att = lines.find((l) => l.type === 'attestation_edge' && l.via === 'attestation')!;
+    expect(att.attesterCount).toBe(1);           // was 3 under the shared map
+    const app = lines.find((l) => l.type === 'attestation_edge' && l.via === 'appreciation')!;
+    expect(app.attesterCount).toBe(2);
+  });
+
+  it('v1.7: eligibleAttesterCount excludes the card’s committed participants', () => {
+    const i = fixture();
+    i.attestations = [
+      { id: 'att-1', claimId: 'clm-1', attester: 'biko', schemaRef: 's', payload: '{}', at: T },   // participant — excluded
+      { id: 'att-2', claimId: 'clm-1', attester: 'eve', schemaRef: 's', payload: '{}', at: T },    // outsider — counts
+      { id: 'att-3', claimId: 'clm-1', attester: 'eve', schemaRef: 's', payload: '{}', at: T },
+    ] as OpsExportInput['attestations'];
+    const lines = linesOf(buildOpsExport(i).body);
+    const edges = lines.filter((l) => l.type === 'attestation_edge' && l.via === 'attestation');
+    // clm-1 belongs to poss-a; committed = aisha + biko/chi/duma.
+    for (const e of edges) {
+      expect(e.attesterCount).toBe(2);
+      expect(e.eligibleAttesterCount).toBe(1);   // only 'eve'
+      expect(e.possibilityId).toBe('poss-a');
+    }
+    const m = buildOpsExport(i).manifest;
+    expect(String(m.attesterModel)).toMatch(/independence not established/);
+  });
+
+  it('v1.7: join keys are raw where the target row publishes raw', () => {
+    const i = fixture();
+    i.efforts = [{ id: 'eff-1', week: '2026-W43', actor: 'ops',
+      possibilityId: 'poss-a', hours: 3, activity: '', selfReported: true, at: T }] as OpsExportInput['efforts'];
+    i.readouts = [{ id: 'ro-1', possibilityId: 'poss-a', roundId: 'r-1',
+      title: 'r', result: 'null', body: '', actor: 'ops', at: T }] as OpsExportInput['readouts'];
+    i.baselines = [{ id: 'b-1', cohort: 'mars-2026', actor: 'ops',
+      period: '8w', summary: 'met offline', at: T }] as OpsExportInput['baselines'];
+    i.clcTracks = [{ id: 'ct-1', possibilityId: 'poss-a', actor: 'ops',
+      status: 'submitted', at: T }] as OpsExportInput['clcTracks'];
+    const lines = linesOf(buildOpsExport(i).body);
+    expect(lines.find((l) => l.type === 'coordination_effort')!.possibilityId).toBe('poss-a');
+    const ro = lines.find((l) => l.type === 'readout')!;
+    expect(ro.possibilityId).toBe('poss-a');
+    expect(ro.roundId).toBe('r-1');
+    expect(lines.find((l) => l.type === 'baseline_report')!.cohort).toBe('mars-2026');
+    expect(lines.find((l) => l.type === 'clc_track')!.possibilityId).toBe('poss-a');
+    // interventions join possibility targets raw, actors pseudonymized
+    i.interventions = [{ id: 'iv-1', type: 'nudge', targetKind: 'possibility',
+      targetId: 'poss-a', channel: '', actor: 'ops', at: T },
+      { id: 'iv-2', type: 'nudge', targetKind: 'actor', targetId: 'biko',
+        channel: '', actor: 'ops', at: T }] as OpsExportInput['interventions'];
+    const ivs = linesOf(buildOpsExport(i).body).filter((l) => l.type === 'intervention');
+    expect(ivs.find((x) => x.targetKind === 'possibility')!.targetId).toBe('poss-a');
+    expect(String(ivs.find((x) => x.targetKind === 'actor')!.targetId)).toMatch(/^a_[0-9a-f]{16}$/);
+  });
+
+  it('v1.7: pledge/donation lanes carry custody labels, not implied money', () => {
+    const i = fixture();
+    const lines = linesOf(buildOpsExport(i).body);
+    const pl = lines.find((l) => l.type === 'match_flow' && l.lane === 'pledge')!;
+    expect(pl.custody).toBe('none');
+    expect(String(pl.stateMeaning)).toMatch(/not money held/);
+    expect(pl.depositRef).toBeNull();
+    const dn = lines.find((l) => l.type === 'match_flow' && l.lane === 'donation')!;
+    expect(dn.custody).toBe('external-referenced');
+    i.pledges[0]!.depositRef = 'oc-order-9';
+    i.pledges[0]!.rail = 'open-collective';
+    const pl2 = linesOf(buildOpsExport(i).body)
+      .find((l) => l.type === 'match_flow' && l.lane === 'pledge')!;
+    expect(pl2.custody).toBe('external-referenced');
+    expect(pl2.depositRef).toBe('oc-order-9');
+  });
+
+  it('v1.7: applications emit with rejections visible; pass_summary has an id', () => {
+    const i = fixture();
+    i.applications = [{ id: 'app-1', roundId: 'r-1', needNodeId: 'node-need-1',
+      applicant: 'duma', statement: 'please include us', state: 'rejected',
+      at: T, reviewedAt: T }] as OpsExportInput['applications'];
+    const lines = linesOf(buildOpsExport(i).body);
+    const app = lines.find((l) => l.type === 'application')!;
+    expect(app.state).toBe('rejected');
+    expect(app.roundId).toBe('r-1');
+    expect(String(app.applicant)).toMatch(/^a_[0-9a-f]{16}$/);
+    const ps = lines.find((l) => l.type === 'pass_summary');
+    expect(ps).toBeUndefined();                       // no passes in fixture
+    i.passes = [{ id: 'p-1', possibilityId: 'poss-a', actor: 'duma', at: T }] as OpsExportInput['passes'];
+    const ps2 = linesOf(buildOpsExport(i).body).find((l) => l.type === 'pass_summary')!;
+    expect(ps2.id).toBe('pass-summary-poss-a');
+    expect(ps2.count).toBe(1);
+  });
+
+  it('v1.7: rulesVersion epochs — every record states the rules it ran under', () => {
+    const i = fixture();
+    i.amendments = [
+      { id: 'am-1', subject: 'threshold', field: 'minParticipants',
+        oldValue: '2', newValue: '3', reason: 'tighten', approver: 'ops',
+        independent: true, effectiveSeq: 40, at: '2026-10-23T00:00:00.000Z' },
+      { id: 'am-2', subject: 'metric', field: 'viableRate',
+        oldValue: '', newValue: 'defined', reason: 'review', approver: 'ops',
+        independent: false, at: '2026-10-25T00:00:00.000Z' },
+    ] as OpsExportInput['amendments'];
+    const { body, manifest } = buildOpsExport(i);
+    const lines = linesOf(body);
+    const before = lines.find((l) => l.type === 'declaration' && l.possibilityId === 'poss-b')!;
+    expect(before.rulesVersion).toBe(1);              // created 10-21, before am-1
+    const during = lines.find((l) => l.type === 'declaration' && l.possibilityId === 'poss-a')!;
+    expect(during.rulesVersion).toBe(1);              // created 10-20, before am-1
+    const quorum = lines.find((l) => l.type === 'quorum')!;
+    expect(quorum.rulesVersion).toBe(1);              // activated 10-22
+    const epochs = manifest.rulesEpochs as { version: number; since: string | null }[];
+    expect(epochs).toHaveLength(3);
+    expect(epochs[0]).toMatchObject({ version: 1, since: null });
+    expect(epochs[1].version).toBe(2);
+    expect(epochs[2].version).toBe(3);
+  });
+
+  it('v1.7: manifest states round status and cancelled denominator', () => {
+    const i = fixture();
+    const m1 = buildOpsExport(i).manifest;
+    const r1 = m1.round as { state: string; open: string[] };
+    expect(r1.state).toBe('open');                    // fixture round r-1 is open
+    expect(r1.open).toEqual(['r-1']);
+    i.rounds[0]!.state = 'closed';
+    const m2 = buildOpsExport(i).manifest;
+    const r2 = m2.round as { state: string; note: string };
+    expect(r2.state).toBe('not-open');
+    expect(r2.note).toMatch(/pre-pilot records/);
+    i.possibilities[1]!.status = 'cancelled';
+    const f = buildOpsExport(i).manifest.funnel as Record<string, number>;
+    expect(f.cancelled).toBe(1);
   });
 });

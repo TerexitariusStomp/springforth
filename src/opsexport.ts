@@ -7,11 +7,12 @@ import {
   Exit, Exposure, ExternalScore, ForumPost, FundingRound, ImpactClaim,
   Interest, Intervention, OracleCheck, OpsReport, OutcomeReport,
   Participation, Pass, Pledge, PoolExchange, Possibility, Question,
-  Readout, RecurringSupport, Referral, TestCard, TrustEpoch, Voucher,
-  VoucherHolding, VoucherRedemption, YieldStream,
+  Readout, RecurringSupport, Referral, RoundApplication, TestCard, TrustEpoch,
+  Voucher, VoucherHolding, VoucherRedemption, YieldStream,
 } from './entities.ts';
 import type { PlanNode } from './graph.ts';
 import { endowmentAccrual } from './gate.ts';
+import { otsSubmitDigest } from './ots.ts';
 import { del, get, ledgerAppend, listWhere, put, putIfAbsent } from './store.js';
 
 // Ops export — the pilot charter §5 interface. A read-only materialized
@@ -32,7 +33,7 @@ export const OTS_CALENDARS = [
 ];
 // Additive schema level — record types added post-v1 bump the revision,
 // not the spec: v1 consumers keep parsing. History in docs/OPS-EXPORT.md.
-export const OPS_EXPORT_REVISION = 'v1.6';
+export const OPS_EXPORT_REVISION = 'v1.7';
 export const OPS_EXPORT_KIND = 'ops-export';
 
 const digest = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
@@ -86,6 +87,7 @@ export interface OpsExportInput {
   baselines?: BaselineReport[];
   readouts?: Readout[];
   disputes?: Dispute[];
+  applications?: RoundApplication[];   // the intake lane — rejections visible
   anchors?: AnchorRow[];
   // Beacon-review lane (2026-11): the full event stream — outcomes,
   // exposures, interventions, churn, access exclusion, amendments —
@@ -151,12 +153,16 @@ export function buildOpsExport(i: OpsExportInput): {
 
   const lines: Line[] = [];
 
-  // declared → the funnel's first stage.
+  // declared → the funnel's first stage. `round`/`sample`/`cohort` are
+  // the row's round identity: null means a pre-pilot record, not a
+  // defect — manifest.round states whether any round is open at all.
   for (const p of [...i.possibilities].sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
     const nodes = nodesByPoss.get(p.id) ?? [];
     lines.push({
-      type: 'declaration', possibilityId: p.id, actor: ps(p.declarerId),
+      type: 'declaration', id: `declaration-${p.id}`, possibilityId: p.id,
+      actor: ps(p.declarerId),
       at: p.createdAt, status: p.status, demo: p.demo ?? false,
+      sample: p.sample ?? false, round: p.round ?? null,
       threshold: { min: p.minParticipants, max: p.maxParticipants ?? null },
       needs: nodes.filter((n) => n.kind === 'need')
         .map((n) => ({ id: oid(n.id, salt), required: n.required ?? false, category: n.category ?? null })),
@@ -186,7 +192,8 @@ export function buildOpsExport(i: OpsExportInput): {
       .filter((c) => c.at <= p.quorumAt! && (!c.withdrewAt || c.withdrewAt > p.quorumAt!))
       .map((c) => ps(c.actor));
     lines.push({
-      type: 'quorum', possibilityId: p.id, activated_at: p.quorumAt,
+      type: 'quorum', id: `quorum-${p.id}`, possibilityId: p.id,
+      activated_at: p.quorumAt,
       committed: [...new Set([ps(p.declarerId), ...joined])],
     });
   }
@@ -237,15 +244,34 @@ export function buildOpsExport(i: OpsExportInput): {
   }
 
   // attestation edges — attester→subject, once per pair (earliest wins).
-  // attesterCount = distinct attesters per subject across BOTH lanes —
-  // the charter's ≥3-distinct-attesters rule becomes checkable in-file.
-  const attestCount = new Map<string, Set<string>>();
-  const bumpAttest = (to: string, from: string) => {
-    if (!to) return;
-    attestCount.set(to, (attestCount.get(to) ?? new Set()).add(from));
-  };
-  for (const a of [...i.appreciations]) bumpAttest(a.toActor, a.fromActor);
-  for (const a of [...i.attestations]) bumpAttest(a.claimId ?? a.nodeId ?? '', a.attester);
+  // attesterCount = distinct attesters per subject within the SAME lane
+  // and namespace — appreciations count toward actors, attestations
+  // toward claims/nodes. Mixing the lanes in one raw-id map made an
+  // actor/claim id collision read as a phantom attester (2026-11
+  // DizAstraDex); the charter's ≥3 rule is attestation-lane only.
+  const apprCount = new Map<string, Set<string>>();
+  for (const a of i.appreciations) {
+    if (!a.toActor) continue;
+    apprCount.set(a.toActor, (apprCount.get(a.toActor) ?? new Set()).add(a.fromActor));
+  }
+  const attCount = new Map<string, Set<string>>();
+  for (const a of i.attestations) {
+    const to = a.claimId ?? a.nodeId ?? '';
+    if (!to) continue;
+    attCount.set(to, (attCount.get(to) ?? new Set()).add(a.attester));
+  }
+  // Committed participants per card — declarer + everyone who joined.
+  // eligibleAttesterCount excludes them: self-attestation isn't
+  // completion evidence under the charter's rule.
+  const committedByPoss = new Map<string, Set<string>>();
+  for (const p of i.possibilities) {
+    committedByPoss.set(p.id, new Set([
+      p.declarerId,
+      ...(partsByPoss.get(p.id) ?? []).map((c) => c.actor),
+    ]));
+  }
+  const claimPoss = new Map<string, string>();
+  for (const c of i.claims) if (c.possibilityId) claimPoss.set(c.id, c.possibilityId);
   const seenPairs = new Set<string>();
   for (const a of [...i.appreciations].sort(byAt)) {
     const k = `app:${a.fromActor}>${a.toActor}:${a.possibilityId ?? ''}`;
@@ -255,7 +281,7 @@ export function buildOpsExport(i: OpsExportInput): {
       type: 'attestation_edge', via: 'appreciation', id: oid(a.id, salt),
       from: ps(a.fromActor), to: ps(a.toActor),
       possibilityId: a.possibilityId ?? null, at: a.at,
-      attesterCount: attestCount.get(a.toActor)?.size ?? 1,
+      attesterCount: apprCount.get(a.toActor)?.size ?? 1,
     });
   }
   for (const a of [...i.attestations].sort(byAt)) {
@@ -263,12 +289,22 @@ export function buildOpsExport(i: OpsExportInput): {
     const k = `att:${a.attester}>${to}`;
     if (seenPairs.has(k)) continue;
     seenPairs.add(k);
+    const attesters = attCount.get(to) ?? new Set([a.attester]);
+    const poss = claimPoss.get(a.claimId ?? '') ?? nodePoss.get(a.nodeId ?? '') ?? null;
+    const committed = poss ? committedByPoss.get(poss) ?? new Set() : new Set<string>();
     lines.push({
       type: 'attestation_edge', via: 'attestation', id: oid(a.id, salt),
       // Claim targets oid-join the claim rows above; node targets oid-join
       // needs[].id / evidence.nodeId / needNodeId — same function, same salt.
       from: ps(a.attester), to: to ? oid(to, salt) : '', schemaRef: a.schemaRef, uid: a.uid ?? null, at: a.at,
-      attesterCount: attestCount.get(to)?.size ?? 1,
+      attesterCount: attesters.size,
+      // Distinct via:attestation attesters to this subject, minus the
+      // target card's committed participants. Pseudonymous ids — three
+      // of them is a floor on distinct handles, not proven distinct
+      // humans (manifest.attesterModel states the assumption).
+      eligibleAttesterCount: poss
+        ? [...attesters].filter((x) => !committed.has(x)).length : null,
+      possibilityId: poss,
     });
   }
 
@@ -298,11 +334,28 @@ export function buildOpsExport(i: OpsExportInput): {
       });
     }
   }
+  // Custody labels (2026-11 DizAstraDex: "a pledge can reach bound
+  // without a deposit reference") — a state name is not evidence of
+  // funds held. `custody` states where value actually sits:
+  //   none                 — a commitment record; no funds moved or held
+  //   external-referenced  — settlement claimed, reference attached
+  //   external-unreferenced— settled without a checkable reference
+  // `stateMeaning` spells out what each pledge state does and does not
+  // establish, so 'bound' can't be misread as custody.
+  const PLEDGE_STATE_MEANING: Record<string, string> = {
+    pending: 'commitment — binds only if the card reaches quorum; no funds held',
+    bound: 'binding commitment — reached without deposit or settlement evidence; not money held',
+    released: 'external payment enabled — settlement rides an external rail; not custody evidence',
+    refunded: 'never collected — non-collection, not a returned payment',
+  };
   for (const p of [...i.pledges].sort((a, b) => a.stateAt.localeCompare(b.stateAt))) {
     lines.push({
       type: 'match_flow', lane: 'pledge', id: oid(p.id, salt), possibilityId: p.possibilityId,
       needNodeId: p.needNodeId ? oid(p.needNodeId, salt) : null, actor: ps(p.pledger),
       amount: p.amount, currency: p.currency, state: p.state,
+      custody: p.depositRef ? 'external-referenced' : 'none',
+      stateMeaning: PLEDGE_STATE_MEANING[p.state] ?? null,
+      depositRef: p.depositRef ?? null, rail: p.rail ?? null,
       disposition: p.disposition ?? null, demo: p.demo ?? false, at: p.stateAt,
     });
   }
@@ -310,7 +363,11 @@ export function buildOpsExport(i: OpsExportInput): {
     lines.push({
       type: 'match_flow', lane: 'donation', id: oid(d.id, salt), roundId: d.roundId,
       needNodeId: d.needNodeId ? oid(d.needNodeId, salt) : null, actor: ps(d.donor),
-      amount: d.amount, currency: d.currency, state: d.settlement, demo: d.demo ?? false,
+      amount: d.amount, currency: d.currency, state: d.settlement,
+      custody: d.settlement === 'settled'
+        ? (d.settlementRef ? 'external-referenced' : 'external-unreferenced')
+        : 'none',
+      demo: d.demo ?? false,
       settlementRef: d.settlementRef ?? null, at: d.at,
     });
   }
@@ -416,7 +473,7 @@ export function buildOpsExport(i: OpsExportInput): {
     lines.push({
       type: 'clc_track', id: oid(t.id, salt),
       trackingId: t.trackingId ?? null, txHash: t.txHash ?? null,
-      possibilityId: t.possibilityId ? oid(t.possibilityId, salt) : null,
+      possibilityId: t.possibilityId ?? null,
       actor: ps(t.actor), status: t.status,
       chainId: t.chainId ?? null, at: t.at,
       confirmedAt: t.confirmedAt ?? null, blockNumber: t.blockNumber ?? null,
@@ -460,12 +517,27 @@ export function buildOpsExport(i: OpsExportInput): {
     });
   }
 
+  // round applications — the intake lane's rejections are denominator
+  // data: a readout that only shows approved needs hides who was turned
+  // away (the "no rejection log" gap in the 2026-11 baseline readout).
+  for (const a of [...(i.applications ?? [])].sort(byAt)) {
+    lines.push({
+      type: 'application', id: oid(a.id, salt), roundId: a.roundId,
+      needNodeId: oid(a.needNodeId, salt), applicant: ps(a.applicant),
+      statementHash: digest(a.statement), state: a.state,
+      at: a.at, reviewedAt: a.reviewedAt ?? null,
+    });
+  }
+
   // coordination effort — self-reported hours; the denominator of the
   // coordination-leverage metric. Always labeled.
   for (const e of [...(i.efforts ?? [])].sort(byAt)) {
     lines.push({
       type: 'coordination_effort', id: oid(e.id, salt), week: e.week,
-      actor: ps(e.actor), possibilityId: e.possibilityId ? oid(e.possibilityId, salt) : null,
+      // Raw possibilityId — declarations ship the same value; hashing
+      // the reference broke the join the metric exists for (2026-11
+      // DizAstraDex finding e).
+      actor: ps(e.actor), possibilityId: e.possibilityId ?? null,
       hours: e.hours, activity: e.activity || null,
       selfReported: true, at: e.at,
     });
@@ -474,7 +546,7 @@ export function buildOpsExport(i: OpsExportInput): {
   // baseline reports — pre-platform coordination stats, self-reported.
   for (const b of [...(i.baselines ?? [])].sort(byAt)) {
     lines.push({
-      type: 'baseline_report', id: oid(b.id, salt), cohort: oid(b.cohort, salt),
+      type: 'baseline_report', id: oid(b.id, salt), cohort: b.cohort,
       actor: ps(b.actor), period: b.period, summaryHash: digest(b.summary),
       collector: b.collector ?? null, at: b.at,
     });
@@ -485,8 +557,10 @@ export function buildOpsExport(i: OpsExportInput): {
   for (const r of [...(i.readouts ?? [])].sort(byAt)) {
     lines.push({
       type: 'readout', id: oid(r.id, salt),
-      possibilityId: r.possibilityId ? oid(r.possibilityId, salt) : null,
-      roundId: r.roundId ? oid(r.roundId, salt) : null,
+      // Raw possibilityId/roundId — the same join-key convention
+      // declarations and match_flow rows already publish.
+      possibilityId: r.possibilityId ?? null,
+      roundId: r.roundId ?? null,
       titleHash: digest(r.title), result: r.result, bodyHash: digest(r.body),
       decision: r.decision ?? null, confidence: r.confidence ?? null,
       nextEvidenceHash: r.nextEvidence ? digest(r.nextEvidence) : null,
@@ -596,14 +670,17 @@ export function buildOpsExport(i: OpsExportInput): {
     passCounts.set(p.possibilityId, (passCounts.get(p.possibilityId) ?? 0) + 1);
   }
   for (const [possibilityId, count] of [...passCounts].sort((a, b) => a[0].localeCompare(b[0]))) {
-    lines.push({ type: 'pass_summary', possibilityId, count });
+    lines.push({ type: 'pass_summary', id: `pass-summary-${possibilityId}`, possibilityId, count });
   }
 
   // interventions — explicit ops/organizer actions: the ADR denominator.
+  // targetId joins by kind: possibilities raw (declarations publish the
+  // same value), actors pseudonymized, cohorts raw labels.
   for (const x of [...(i.interventions ?? [])].sort(byAt)) {
     lines.push({
       type: 'intervention', id: oid(x.id, salt), interventionType: x.type,
-      targetKind: x.targetKind, targetId: oid(x.targetId, salt),
+      targetKind: x.targetKind,
+      targetId: x.targetKind === 'actor' ? ps(x.targetId) : x.targetId,
       channel: x.channel || null, actor: ps(x.actor), at: x.at,
     });
   }
@@ -636,15 +713,33 @@ export function buildOpsExport(i: OpsExportInput): {
 
   // OTS anchors — external timestamp proofs over ledger heads. Raw seq
   // + hash stay un-pseudonymized: they're public chain data by design.
+  // receiptB64 publishes the .ots bytes themselves — "receiptBytes > 0"
+  // was a label; the bytes are the checkable artifact (2026-11 review).
   for (const a of [...(i.anchors ?? [])].sort((x, y) => x.seq - y.seq)) {
     lines.push({
       type: 'anchor', id: oid(a.id, salt), seq: a.seq, hash: a.hash,
       subject: a.subject ?? (a.id.startsWith('anchor-file-') ? 'export-file' : 'ledger-head'),
       calendar: new URL(a.calendar).host, status: a.status,
       submittedAt: a.submittedAt, upgradedAt: a.upgradedAt ?? null,
-      receiptBytes: a.receipt.length,
+      receiptBytes: a.receipt.length, receiptB64: a.receipt,
     });
   }
+
+  // Rules epochs (Alena's amendment-versioning point): which version of
+  // the rules each result was produced under. Version 1 is the rule set
+  // as frozen; every amendment bumps it. Stamped on every record so a
+  // delivery under high organizer support is never carried forward as
+  // evidence under reduced support.
+  const amendmentAts = (i.amendments ?? []).map((a) => a.at).sort();
+  const rulesVersion = (at: string) => 1 + amendmentAts.filter((x) => x <= at).length;
+  const rulesEpochs = [
+    { version: 1, since: null as string | null, amendments: [] as string[] },
+    ...(i.amendments ?? []).sort(byAt).map((a, n) => ({
+      version: n + 2, since: a.at, amendments: [oid(a.id, salt)],
+    })),
+  ];
+  for (const l of lines)
+    l.rulesVersion = rulesVersion(String(l.at ?? l.activated_at ?? i.generatedAt));
 
   const payload = lines.map((l) => JSON.stringify(l)).join('\n') + '\n';
   const counts: Record<string, number> = {};
@@ -656,6 +751,7 @@ export function buildOpsExport(i: OpsExportInput): {
     quorum: i.possibilities.filter((p) => p.quorumAt).length,
     completed: i.possibilities.filter((p) => p.status === 'completed').length,
     expired: i.possibilities.filter((p) => p.status === 'expired').length,
+    cancelled: i.possibilities.filter((p) => p.status === 'cancelled').length,
     disputed: (i.disputes ?? []).length,
     testFailed: (i.tests ?? []).filter((t) => t.state === 'failed').length,
     surveyed: (i.outcomes ?? []).length,
@@ -663,12 +759,28 @@ export function buildOpsExport(i: OpsExportInput): {
     exits: (i.exits ?? []).length,
     amendments: (i.amendments ?? []).length,
   };
+  // Round status — explicit rather than implied: with no open round the
+  // funnel rows are pre-pilot records, not outcomes of one (the readout
+  // flagged cohort:null rows that could be misread as Mars outcomes).
+  const openRounds = i.rounds.filter((r) => r.state === 'open').map((r) => r.id);
   const manifest = {
     type: 'manifest', spec: OPS_EXPORT_SPEC, revision: OPS_EXPORT_REVISION,
     generatedAt: i.generatedAt,
     build: i.build ?? null,
     cut: { seq: i.head.seq, ledger_head: i.head.hash },
     counts, records: lines.length, funnel,
+    round: {
+      state: openRounds.length ? 'open' : 'not-open',
+      open: openRounds,
+      note: openRounds.length
+        ? 'rows join to the open round via cohort/round fields'
+        : 'no open round in this cut — declaration/commitment rows are pre-pilot records, not round outcomes',
+    },
+    rulesEpochs,
+    // Pseudonyms bound distinct handles, never distinct humans —
+    // eligibleAttesterCount is a floor on distinct ids under the
+    // participant-exclusion rule, with independence unverified.
+    attesterModel: 'distinct pseudonymous ids; human independence not established',
     file_sha256: digest(payload),
     recompute: "sed '$d' ops.ndjson | sha256sum",
   };
@@ -693,8 +805,23 @@ async function signManifest(
     const key = await importJWK(jwk as Parameters<typeof importJWK>[0], 'Ed25519');
     const cut = manifest.cut as { seq: number; ledger_head: string };
     const signingInput = `${manifest.file_sha256}:${cut.ledger_head}:${cut.seq}`;
+    // v2: the signed statement covers the whole manifest metadata, not
+    // just the hash tuple — generatedAt/build/revision/counts/records/
+    // funnel were all previously outside the signature, so a manifest
+    // could claim any denominator (2026-11 DizAstraDex: funnel.completed
+    // =9999 verified). The claim value is the statement itself; the
+    // verifier reconstructs it from the manifest's displayed fields and
+    // requires exact agreement. signingInput stays for v1 consumers.
+    const statement = {
+      v: 2,
+      spec: manifest.spec, revision: manifest.revision,
+      generatedAt: manifest.generatedAt, build: manifest.build,
+      cut: manifest.cut, counts: manifest.counts, records: manifest.records,
+      funnel: manifest.funnel, round: manifest.round,
+      file_sha256: manifest.file_sha256,
+    };
     const kid = `sf-export-${digest(String(jwk.x ?? '')).slice(0, 12)}`;
-    const signature = await new SignJWT({ signingInput })
+    const signature = await new SignJWT({ signingInput, manifest: statement })
       .setProtectedHeader({ alg: 'EdDSA', kid })
       .sign(key);
     return { ...manifest, signature, keyId: kid };
@@ -803,6 +930,8 @@ const ENTITY_READS: [kind: string, where?: string][] = [
   // their flag through).
   ['advance'],
   ['disruption'],
+  // Intake lane — rejected applications are denominator data too.
+  ['round-application'],
 ];
 
 // One atomic read transaction: head + every entity table in a single
@@ -872,34 +1001,41 @@ async function stampDatedSnapshot(env: EnvLike, snap: OpsExportSnapshot): Promis
 // 'anchor-state' id `file-<day>` dedupes identical bytes; new content
 // (head moved → new cut → new hash) anchors again. Additive evidence —
 // failures never block the export.
+//
+// Boundary rules (2026-11 DizAstraDex review):
+//   - No ledger event: anchor bookkeeping must not move the head, or
+//     every refresh rebuilds → re-anchors → moves the head → rebuilds
+//     (the refresh↔anchor feedback loop the review reproduced).
+//   - Per-row coverage: the marker is written only once every calendar
+//     has a row; a partial or total initial failure retries the missing
+//     rows on the next call — a healthy follow-up on an unchanged cut
+//     can no longer leave zero anchors.
+//   - Receipts are validated at submission: a 200 with unparseable or
+//     wrong-commitment bytes is a failed submission, not an anchor.
 async function anchorDatedFile(env: EnvLike, snap: OpsExportSnapshot) {
   try {
     const markerId = `file-${snap.day}`;
     const prev = await get<{ file_sha256?: string }>(env.DB, 'anchor-state', markerId);
     if (prev?.file_sha256 === snap.file_sha256) return;
-    const digestBytes = Uint8Array.from(
-      snap.file_sha256.match(/../g)!.map((h) => parseInt(h, 16)));
     const at = new Date().toISOString();
-    let ok = 0;
+    let covered = 0;
     for (const cal of OTS_CALENDARS) {
       const host = new URL(cal).host;
+      const id = `anchor-file-${snap.day}-${snap.cut.seq}-${host}`;
+      if (await get(env.DB, 'anchor', id)) { covered++; continue; }
       try {
-        const r = await fetch(`${cal}/digest`, { method: 'POST', body: digestBytes });
-        if (!r.ok) continue;
-        const receipt = btoa(String.fromCharCode(...new Uint8Array(await r.arrayBuffer())));
-        await put(env.DB, 'anchor', `anchor-file-${snap.day}-${snap.cut.seq}-${host}`, {
-          id: `anchor-file-${snap.day}-${snap.cut.seq}-${host}`,
-          seq: snap.cut.seq, hash: snap.file_sha256, subject: 'export-file',
-          calendar: cal, receipt, status: 'pending', submittedAt: at,
+        const s = await otsSubmitDigest(cal, snap.file_sha256);
+        if (!s.ok) continue;
+        await put(env.DB, 'anchor', id, {
+          id, seq: snap.cut.seq, hash: snap.file_sha256, subject: 'export-file',
+          calendar: cal, receipt: s.receipt, status: s.status, submittedAt: at,
+          ...(s.status === 'attested' ? { upgradedAt: at } : {}),
         });
-        ok++;
-      } catch { /* calendar unreachable */ }
+        covered++;
+      } catch { /* calendar unreachable — next call retries this row */ }
     }
-    if (ok > 0) {
+    if (covered === OTS_CALENDARS.length) {
       await put(env.DB, 'anchor-state', markerId, { file_sha256: snap.file_sha256, at });
-      await ledgerAppend(env.DB, 'ops-export', 'ops-export.file_anchored',
-        { day: snap.day, seq: snap.cut.seq, file_sha256: snap.file_sha256,
-          calendars: ok }).catch(() => undefined);
     }
   } catch (e) {
     console.error('ops-export: dated anchor failed', snap.day, e);
@@ -930,6 +1066,11 @@ export async function refreshOpsExport(
     && latest.cut.seq === headNow.seq
     && latest.cut.ledger_head === headNow.hash) {
     await ensureDatedSnapshot(env, latest);
+    // Anchoring retries live here too: a file whose submissions all
+    // failed leaves no marker, and the day-file-exists early return used
+    // to mean zero anchors forever (2026-11 review). Marker-deduped —
+    // one extra read when coverage is complete.
+    await anchorDatedFile(env, latest);
     return latest;
   }
 
@@ -944,7 +1085,7 @@ export async function refreshOpsExport(
     clcTracks, tests, opsReports, efforts, baselines, readouts, disputes, anchors,
     outcomes, exposures, interventions, exits, accessExclusions, amendments,
     referrals, interests, questions, decisions, passes,
-    advances, disruptions,
+    advances, disruptions, applications,
   ] = rows as [
     Possibility[], Participation[], PlanNode[], Appreciation[], Attestation[],
     OracleCheck[], ForumPost[], ImpactClaim[], Pledge[], Donation[],
@@ -955,7 +1096,7 @@ export async function refreshOpsExport(
     Readout[], Dispute[], AnchorRow[],
     OutcomeReport[], Exposure[], Intervention[], Exit[], AccessExclusion[],
     Amendment[], Referral[], Interest[], Question[], CouncilDecision[], Pass[],
-    Advance[], Disruption[],
+    Advance[], Disruption[], RoundApplication[],
   ];
 
   const { payload, manifest } = buildOpsExport({
@@ -965,7 +1106,7 @@ export async function refreshOpsExport(
     clcTracks, tests, opsReports, efforts, baselines, readouts, disputes, anchors,
     outcomes, exposures, interventions, exits, accessExclusions, amendments,
     referrals, interests, questions, decisions, passes,
-    advances, disruptions,
+    advances, disruptions, applications,
     head: { seq, hash: headHash }, generatedAt,
     salt: await exportSalt(env),
     build: env.BUILD_ID,

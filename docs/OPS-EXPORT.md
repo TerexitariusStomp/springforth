@@ -295,3 +295,70 @@ manifest carries `signature` (Ed25519 JWS over
 `/.well-known/springforth-keys.json` — verify with
 `node scripts/verify-export.mjs`. Unconfigured → `signature:null`
 exported honestly, never omitted.
+
+
+## v1.7 (2026-11-28)
+
+External-audit fixes (DizAstraDex/CoWizardex 2026-11 review):
+
+- **Signature coverage widened (v2 statement).** The JWS payload now
+  carries `{ v:2, spec, revision, generatedAt, build, cut, counts,
+  records, funnel, round, file_sha256 }` — the old
+  `file_sha256:ledger_head:seq` tuple stays as `signingInput` for v1
+  consumers, but the signed statement binds every displayed metadata
+  field. A manifest claiming `funnel.completed=9999` no longer
+  verifies. `keyId` must equal `sf-export-<sha256(pubkey.x)[:12]>` —
+  an invented key id fails rather than falling back to the first key.
+- **Join keys are raw where the target row publishes raw.**
+  `coordination_effort.possibilityId`, `readout.possibilityId`,
+  `clc_track.possibilityId`, `baseline_report.cohort`, and
+  `intervention.targetId` (possibility targets) join directly to
+  `declaration.possibilityId` / `need_node.id` — the hashed-`oid()`
+  joins are gone. Actor targets stay pseudonymized.
+- **`attesterCount` is namespaced per lane.** Appreciation→actor and
+  attestation→claim edges maintain separate maps — a collision
+  between an actor id and a claim id can no longer fabricate the
+  charter's ≥3-attester floor. `eligibleAttesterCount` (attesters
+  outside the card's committed set) is exported alongside, with the
+  attester model stated in `manifest.attesterModel` — distinct
+  attestations counted, independence not established.
+- **`application` records** — round intake including rejections
+  (`state` raw: submitted/accepted/rejected). The rejection lane is
+  part of the denominator.
+- **Custody labels on `match_flow`.** `custody: 'none'` when no
+  deposit evidence exists (a `bound` pledge is a commitment record,
+  not money held — `stateMeaning` says so explicitly);
+  `custody: 'external-referenced'` + `depositRef`/`rail` when a
+  settlement reference is attached. `released` is labeled an external
+  rail, never custody evidence.
+- **Classification fields emitted.** `declaration` gains `round` and
+  `sample`; `cohort`/`arm`/`facilitation` remain. Null means
+  unclassified — `manifest.round.state` says whether any round is
+  open, so a null pair reads as a pre-pilot record, not a Mars
+  outcome. `POST /admin/possibilities/:id/flags` (ADMIN_TOKEN)
+  retro-labels existing rows.
+- **`rulesVersion` epochs.** Every record stamps the rules version it
+  ran under (amendment count at record time); `manifest.rulesEpochs`
+  lists the boundaries. Per Alena's point, a readout can now state
+  which rules apply per result. `pass_summary` gains `id`.
+- **`funnel.cancelled`** added to the denominator alongside
+  `expired`.
+
+Anchoring (still in-file, `anchor` records):
+
+- **`subject` distinguishes anchor kinds.** `ledger-head` anchors
+  timestamp the chain tip; `export-file` anchors timestamp a file
+  digest. `/ledger/proof` filters to `ledger-head`, orders by numeric
+  seq (not text id), returns `subject` and `hashMatchesHead`, and is
+  labeled a lookup — `ots verify` confirms chain inclusion.
+- **Receipts are stored and validated.** Submission responses and
+  upgrades are parsed as real OTS files; `attested` requires a parsed
+  Bitcoin attestation in the receipt tree — an HTTP 200 with an empty
+  or unparseable body no longer marks anything attested.
+- **No self-anchoring feedback loop.** File anchoring no longer
+  appends a ledger event, so anchoring can't move the head and force
+  a rebuild→re-anchor cycle.
+- **Per-calendar coverage retry.** Each `anchor-file-*` row is its
+  own dedupe key; a partial or total initial failure retries on the
+  unchanged cut (the marker is written only on full coverage), and
+  the fast path re-attempts missing coverage on the next refresh.

@@ -58,14 +58,21 @@ curl -s 'https://springforth.widespread.workers.dev/ledger/verify?seq=N'
 # Inclusion proof for one event (SCITT-style receipt):
 curl -s 'https://springforth.widespread.workers.dev/ledger/proof?seq=N'
 # → { ok, seq, event{...}, position{seq,headSeq,depth},
-#     integrity, anchor{...}|null, semantics }
+#     integrity, anchor{subject,seq,hash,calendar,status,
+#       hashMatchesHead,receipt,...}|null, semantics }
 ```
 
 `/ledger/proof` returns the event row, its position in the chain, the
 current head, a pointer to `?verify=1` for recomputation, and the
-newest OTS anchor at-or-after that seq when one exists. Its `semantics`
-field says it plainly: **inclusion only** — the record exists at that
-position; nothing about truth, authorization, or outcome.
+earliest **ledger-head** OTS anchor at-or-after that seq when one
+exists — export-file anchors stamp a file digest, not a chain
+position, and are excluded. `anchor.hashMatchesHead` re-reads the
+stored head at the anchor's own seq and compares; `anchor.receipt`
+carries the raw OTS receipt bytes (base64). Its `semantics` field
+says it plainly: this is a **lookup with verification references** —
+the receipt proves the ledger head existed at a wall-clock time;
+inclusion in the chain establishes nothing about truth,
+authorization, or outcome.
 
 `?seq=N` alone returns the **stored** hash at that sequence — useful to
 confirm the export's `cut.ledger_head` names a real ledger position,
@@ -85,13 +92,19 @@ curl -s 'https://springforth.widespread.workers.dev/ledger/anchor'
 # → { anchors: [{seq, hash, calendar, status, submittedAt, ...}] }
 ```
 
-- `pending` → the calendar accepted the digest; `attested` → the
-  receipt was upgraded after Bitcoin aggregation (verify the `.ots`
-  receipt with `ots verify`).
+- `pending` → a well-formed OTS pending attestation was returned;
+  `attested` → the receipt was upgraded and a parsed Bitcoin block
+  attestation sits in its tree (verify the `.ots` receipt with
+  `ots verify`). Receipts are stored on the anchor row and validated
+  at every upgrade — an HTTP 200 alone never marks anything attested.
 - Anchoring runs automatically (~hourly, head-moved only) from cron +
   ambient traffic; `POST /ledger/anchor` (admin) forces a round.
-- Each anchor also lands in the export as an `anchor` record, so the
-  timestamp evidence is bound to the same cut it timestamps.
+  Failed submissions retry per-calendar until coverage is full.
+- Each anchor also lands in the export as an `anchor` record with
+  `subject: 'ledger-head'` (export-file anchors use
+  `subject: 'export-file'`) — the subject distinguishes what was
+  timestamped. File anchoring never appends a ledger event, so it
+  cannot move the head it timestamps.
 - An anchor proves *existence by time*, nothing more — same boundary
   as SCITT receipts: inclusion, not truth.
 
@@ -172,16 +185,25 @@ chain's proof of position, with the same "inclusion-only" semantics.
 A tree-structured upgrade (COSE receipts per draft-ietf-scitt-cose-merkle-proof)
 is the standards-aligned path if proof size ever matters.
 
-## Manifest signatures (v1.6)
+## Manifest signatures (v1.7)
 
 When `EXPORT_SIGNING_JWK` is set, every export manifest carries an
-Ed25519 JWS over `file_sha256:ledger_head:seq` — the full SCITT
-'signed statement' property: not just that the file is consistent,
-but that this service issued it. Public keys are published as a JWK
+Ed25519 JWS whose payload is the signed statement:
+`{ v:2, spec, revision, generatedAt, build, cut, counts, records,
+funnel, round, file_sha256 }` — the whole metadata surface, not just
+the hash tuple (the v1 tuple stays inside as `signingInput` for older
+consumers). A manifest that inflates a funnel count or swaps the
+build stamp no longer verifies. Public keys are published as a JWK
 Set at `/.well-known/springforth-keys.json` (current + rotation
-window). `node scripts/verify-export.mjs` runs the whole check:
-file hash → ledger prefix → signature → anchor structure. When the
-key is absent the manifest carries `signature: null` explicitly.
+window). `manifest.keyId` must equal the JWS protected-header `kid`
+and select exactly the published key with that `kid` — an invented
+keyId fails, it does not fall back to the first key.
+`node scripts/verify-export.mjs` runs the whole check:
+file hash → ledger prefix → signature → anchor structure → funnel
+reconciliation. `--day YYYY-MM-DD` fetches the dated file
+(`/export/ops/<day>.ndjson`), never the live route; `--ledger` +
+`--file` runs fully offline. When the key is absent the manifest
+carries `signature: null` explicitly.
 
 ## EAS interop note
 

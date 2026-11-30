@@ -50,6 +50,13 @@ function makeDb(fail?: FailFn) {
 const DAY = '2026-11-19';
 const env = (db: D1Database) => ({ DB: db, BUILD_ID: 'test' });
 
+// OTS calendar calls are stubbed offline for every test in this file —
+// anchoring tests install their own responses via stubFetch below.
+const stubFetch = (fn: (url: string, init?: { method?: string; body?: Uint8Array }) => Promise<Response>) => {
+  globalThis.fetch = fn as unknown as typeof fetch;
+};
+stubFetch(async () => new Response('stubbed offline', { status: 500 }));
+
 async function seedHead(db: D1Database) {
   const ev = await ledgerAppend(db, 'test', 'seed', { n: 1 });
   return { seq: ev.seq, hash: ev.hash };
@@ -145,6 +152,92 @@ describe('dated-snapshot recovery (CoWizardex 8247-01)', () => {
     });
     await refreshOpsExport(env(db));
     expect(await getRaw(db, 'ops-export', `day-${DAY}`)).not.toBeNull();
+  });
+});
+
+// OTS fixture — a well-formed pending receipt committing the submitted
+// digest (submission responses are now validated before storing).
+const OTS_MAGIC = [
+  0x00, 0x4f, 0x70, 0x65, 0x6e, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61,
+  0x6d, 0x70, 0x73, 0x00, 0x00, 0x50, 0x72, 0x6f, 0x6f, 0x66, 0x00, 0xbf,
+  0x89, 0xe2, 0xe8, 0x84, 0xe8, 0x92, 0x94,
+];
+const PENDING_TAG = [0x83, 0xdf, 0xe3, 0x0d, 0x2e, 0xf9, 0x0c, 0x8e];
+const pendingReceipt = (digestBytes: Uint8Array) =>
+  Uint8Array.from([...OTS_MAGIC, 0x01, 0x08, ...digestBytes, 0x00, ...PENDING_TAG, 3, 0x75, 0x72, 0x69]);
+
+async function anchorRows(db: D1Database) {
+  const r = await db.prepare("SELECT json FROM entities WHERE kind='anchor'").all<{ json: string }>();
+  return (r.results ?? []).map((x) => JSON.parse(String(x.json)));
+}
+
+describe('export anchoring boundary (DizAstraDex 2026-11)', () => {
+  it('file anchoring does not move the head — no rebuild/anchor loop', async () => {
+    const db = makeDb();
+    const head = await seedHead(db);
+    let posts = 0;
+    stubFetch(async (url, init) =>
+      init?.method === 'POST' && init.body
+        ? (posts++, new Response(pendingReceipt(new Uint8Array(init.body))))
+        : new Response('x', { status: 404 }));
+    const s1 = await refreshOpsExport(env(db));
+    const s2 = await refreshOpsExport(env(db));
+    const s3 = await refreshOpsExport(env(db));
+    // Old behaviour: file_anchored ledger events kept moving the head —
+    // every refresh rebuilt the file and re-anchored it (3 refreshes →
+    // 3 cuts → 6 submissions in the reviewer's fixture).
+    const tip = await db.prepare('SELECT seq FROM ledger ORDER BY seq DESC LIMIT 1')
+      .first<{ seq: number }>();
+    expect(tip!.seq).toBe(head.seq);
+    expect(s2.cut.seq).toBe(s1.cut.seq);
+    expect(s3.cut.seq).toBe(s1.cut.seq);
+    expect(posts).toBe(2);            // once per calendar, not once per refresh
+    expect(await anchorRows(db)).toHaveLength(2);
+  });
+
+  it('a total initial failure retries on the unchanged cut', async () => {
+    const db = makeDb();
+    const head = await seedHead(db);
+    const snap = await latestSnap(db, head);
+    await putRaw(db, 'ops-export', 'latest', snap);
+    await putRaw(db, 'ops-export', `day-${DAY}`, snap); // file exists, anchors never landed
+    stubFetch(async () => new Response('down', { status: 500 }));
+    await refreshOpsExport(env(db));
+    expect(await anchorRows(db)).toHaveLength(0);
+    stubFetch(async (url, init) =>
+      init?.method === 'POST' && init.body
+        ? new Response(pendingReceipt(new Uint8Array(init.body)))
+        : new Response('x', { status: 404 }));
+    await refreshOpsExport(env(db));
+    const rows = await anchorRows(db);
+    expect(rows).toHaveLength(2);
+    expect(rows.every((a) => a.subject === 'export-file' && a.status === 'pending')).toBe(true);
+    // covered → marker written → subsequent refreshes submit nothing
+    let posts = 0;
+    stubFetch(async (url, init) => {
+      if (init?.method === 'POST') posts++;
+      return new Response(pendingReceipt(new Uint8Array(init?.body ?? [])));
+    });
+    await refreshOpsExport(env(db));
+    expect(posts).toBe(0);
+  });
+
+  it('an unparseable submission response is a failure, not an anchor', async () => {
+    const db = makeDb();
+    const head = await seedHead(db);
+    const snap = await latestSnap(db, head);
+    await putRaw(db, 'ops-export', 'latest', snap);
+    await putRaw(db, 'ops-export', `day-${DAY}`, snap);
+    stubFetch(async () => new Response(new TextEncoder().encode('not an ots file'), { status: 200 }));
+    await refreshOpsExport(env(db));
+    expect(await anchorRows(db)).toHaveLength(0);
+    // retried successfully once the calendar serves real receipts
+    stubFetch(async (url, init) =>
+      init?.method === 'POST' && init.body
+        ? new Response(pendingReceipt(new Uint8Array(init.body)))
+        : new Response('x', { status: 404 }));
+    await refreshOpsExport(env(db));
+    expect(await anchorRows(db)).toHaveLength(2);
   });
 });
 

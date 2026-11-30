@@ -118,6 +118,8 @@ import forceAtlas2 from 'graphology-layout-forceatlas2';
 import type { NetworkGraph, NetVertex, NetEdge } from './portal/index';
 import { get, list, listWhere, listPacked, put, putPackedPage, putMany, putManyIfChanged, putIfAbsent, del, ledgerAppend, ledgerAppendWith, ledgerEvents, ledgerHeadAt, ledgerEventAt, ledgerTail, ledgerVerify, ledgerVerifyIncremental, ledgerVerifyPrefix } from './store.js';
 import { OPS_EXPORT_SPEC, OTS_CALENDARS, exportVerifyJwk, getOpsExport, listOpsExportDays, refreshOpsExport } from './opsexport.js';
+import { otsSubmitDigest } from './ots.js';
+import { maybeAnchorLedgerHead, upgradePendingAnchors, type AnchorRow } from './anchors.js';
 import { holdingId, poolHolder, protocolHolder } from './pool.js';
 import {
   clcAuthedClient, clcAppUrl, syncClc, maybeAdvanceClcSync, CLC_CHAIN_ID,
@@ -205,69 +207,9 @@ const proxiedDb = (env: Env): Env =>
 // OpenTimestamps calendars live in opsexport.ts (OTS_CALENDARS) —
 // shared by the ledger-head lane below and the dated-snapshot lane.
 
-// Ambient anchor cadence — at most one submission round per interval,
-// and only when the head actually moved. Pending→attested upgrades ride
-// the same gate: receipts take hours-to-days to confirm on Bitcoin, so
-// hourly polling is ample. ~2 D1 reads per request when gated off.
-const ANCHOR_INTERVAL_MS = 55 * 60_000;
-
-interface AnchorRow {
-  id: string; seq: number; hash: string; calendar: string;
-  receipt: string; status: string; submittedAt: string; upgradedAt?: string;
-}
-
-// Submit the current ledger head to the OTS calendars + upgrade pending
-// receipts. Called from the hourly cron and the ambient lane; the
-// anchor-state gate keeps calendar traffic bounded regardless of caller.
-async function maybeAnchorLedgerHead(env: Env) {
-  const head = await env.DB.prepare('SELECT seq,hash FROM ledger ORDER BY seq DESC LIMIT 1')
-    .first<{ seq: number; hash: string }>();
-  if (!head) return { skipped: 'empty' };
-  const state = await get<{ seq?: number; hash?: string; at?: string }>(
-    env.DB, 'anchor-state', 'last');
-  const recent = state?.at && Date.now() - Date.parse(state.at) < ANCHOR_INTERVAL_MS;
-  if (recent && state?.seq === head.seq) return { skipped: 'recent' };
-  // Upgrade pass — bounded: only pending rows fetch, at most one GET each.
-  let upgraded = 0;
-  const anchors = await list<AnchorRow>(env.DB, 'anchor');
-  for (const a of anchors) {
-    if (a.status !== 'pending') continue;
-    try {
-      const r = await fetch(`${a.calendar}/timestamp/${a.hash}`);
-      if (r.ok) {
-        a.receipt = btoa(String.fromCharCode(...new Uint8Array(await r.arrayBuffer())));
-        a.status = 'attested'; a.upgradedAt = new Date().toISOString();
-        await put(env.DB, 'anchor', a.id, a); upgraded++;
-      }
-    } catch { /* calendar unreachable — stays pending */ }
-  }
-  if (recent) return { skipped: 'recent', pendingUpgraded: upgraded };
-  if (state?.seq === head.seq) return { skipped: 'same-head', pendingUpgraded: upgraded };
-  const digestBytes = Uint8Array.from(head.hash.match(/../g)!.map((h) => parseInt(h, 16)));
-  const anchored: string[] = [];
-  const failed: string[] = [];
-  for (const cal of OTS_CALENDARS) {
-    const host = new URL(cal).host;
-    try {
-      const r = await fetch(`${cal}/digest`, { method: 'POST', body: digestBytes });
-      if (!r.ok) { failed.push(`${host}:http ${r.status}`); continue; }
-      const receipt = btoa(String.fromCharCode(...new Uint8Array(await r.arrayBuffer())));
-      await put(env.DB, 'anchor', `anchor-${head.seq}-${host}`, {
-        id: `anchor-${head.seq}-${host}`, seq: head.seq, hash: head.hash,
-        calendar: cal, receipt, status: 'pending',
-        submittedAt: new Date().toISOString(),
-      });
-      anchored.push(host);
-    } catch (e) { failed.push(`${host}:${String(e).slice(0, 60)}`); }
-  }
-  if (anchored.length === OTS_CALENDARS.length) {
-    const at = new Date().toISOString();
-    await put(env.DB, 'anchor-state', 'last', { seq: head.seq, hash: head.hash, at });
-    await ledgerAppend(env.DB, 'cron', 'ledger.anchored',
-      { seq: head.seq, hash: head.hash, calendars: anchored.length, at });
-  }
-  return { seq: head.seq, anchored, failed, pendingUpgraded: upgraded };
-}
+// OTS anchoring lives in src/anchors.ts (extracted for testability) —
+// maybeAnchorLedgerHead runs from the hourly cron + ambient lane;
+// upgradePendingAnchors backs GET /ledger/anchor.
 
 // h3 cell → centroid for source adapters. Oracle targets are plannodes —
 // field records and declared actions carry h3 directly.
@@ -4730,6 +4672,34 @@ export default {
       if (seg[0] === 'clc' && seg[1] === 'tracks' && req.method === 'GET') {
         return json({ tracks: await list(env.DB, 'clc-track') });
       }
+      // ── Admin lanes — ADMIN_TOKEN-gated ────────────────────────────
+      // POST /admin/possibilities/:id/flags — stamps the classification
+      // fields on an existing card (sample/round/cohort/arm/facilitation/
+      // demo). These are data-labeling fields, not card content — the
+      // pilot's sample rows predate them (2026-11 DizAstraDex: sample
+      // declarations read indistinguishable from Mars-cohort rows), so
+      // this lane exists to label them retroactively. Ledger-attributed.
+      if (seg[0] === 'admin' && seg[1] === 'possibilities' && seg[3] === 'flags' && req.method === 'POST') {
+        if (!authed(req, env)) return err('unauthorized', 401);
+        const p = await get<Possibility>(env.DB, 'possibility', seg[2] ?? '');
+        if (!p) return err('not found', 404);
+        const b = await req.json() as Record<string, unknown>;
+        const set: Record<string, unknown> = {};
+        for (const f of ['round', 'cohort', 'occasion'] as const)
+          if (b[f] !== undefined) { if (b[f] !== null && typeof b[f] !== 'string') return err(`${f} must be string|null`, 422); set[f] = b[f] ?? undefined; }
+        for (const f of ['sample', 'demo'] as const)
+          if (b[f] !== undefined) { if (typeof b[f] !== 'boolean') return err(`${f} must be boolean`, 422); set[f] = b[f] ? true : undefined; }
+        for (const f of ['arm', 'facilitation'] as const)
+          if (b[f] !== undefined) {
+            if (b[f] === null) set[f] = undefined;
+            else if (!Possibility.shape[f].safeParse(b[f]).success) return err(`bad ${f}`, 422);
+            else set[f] = b[f];
+          }
+        if (!Object.keys(set).length) return err('nothing to set', 422);
+        await put(env.DB, 'possibility', p.id, Possibility.parse({ ...p, ...set }));
+        await ledgerAppend(env.DB, 'admin', 'possibility.flags', { id: p.id, set });
+        return json({ ok: true, id: p.id, set });
+      }
       // ── CLC admin lanes — ADMIN_TOKEN-gated; service-token writes ──
       if (seg[0] === 'admin' && seg[1] === 'clc' && seg[2] === 'sync' && req.method === 'POST') {
         if (!authed(req, env)) return err('unauthorized', 401);
@@ -5300,20 +5270,20 @@ export default {
           const events = await ledgerEvents(env.DB);
           const head = events.at(-1);
           if (!head) return err('ledger empty', 400);
-          const digestBytes = Uint8Array.from(head.hash.match(/../g)!.map((h) => parseInt(h, 16)));
           const results: unknown[] = [];
           for (const cal of OTS_CALENDARS) {
             try {
-              const r = await fetch(`${cal}/digest`, { method: 'POST', body: digestBytes });
-              if (!r.ok) { results.push({ calendar: cal, error: `http ${r.status}` }); continue; }
-              const receipt = btoa(String.fromCharCode(...new Uint8Array(await r.arrayBuffer())));
+              const s = await otsSubmitDigest(cal, head.hash);
+              if (!s.ok) { results.push({ calendar: cal, error: s.error }); continue; }
+              const at = new Date().toISOString();
               const anchor = {
                 id: `anchor-${head.seq}-${new URL(cal).host}`,
-                seq: head.seq, hash: head.hash, calendar: cal, receipt,
-                status: 'pending', submittedAt: new Date().toISOString(),
+                seq: head.seq, hash: head.hash, calendar: cal, receipt: s.receipt,
+                status: s.status, submittedAt: at,
+                ...(s.status === 'attested' ? { upgradedAt: at } : {}),
               };
               await put(env.DB, 'anchor', anchor.id, anchor);
-              results.push(anchor);
+              results.push({ ...anchor, receiptBytes: s.receipt.length });
             } catch (e) { results.push({ calendar: cal, error: String(e) }); }
           }
           await ledgerAppend(env.DB, 'api', 'ledger.anchored',
@@ -5321,25 +5291,17 @@ export default {
           return json({ seq: head.seq, hash: head.hash, anchors: results }, 201);
         }
         // GET — anchor status; poll calendars to upgrade pending receipts.
-        const anchors = await list<{
-          id: string; seq: number; hash: string; calendar: string;
-          receipt: string; status: string; submittedAt: string; upgradedAt?: string;
-        }>(env.DB, 'anchor');
-        for (const a of anchors) {
-          if (a.status !== 'pending') continue;
-          try {
-            const r = await fetch(`${a.calendar}/timestamp/${a.hash}`);
-            if (r.ok) {
-              a.receipt = btoa(String.fromCharCode(...new Uint8Array(await r.arrayBuffer())));
-              a.status = 'attested';
-              a.upgradedAt = new Date().toISOString();
-              await put(env.DB, 'anchor', a.id, a);
-            }
-          } catch { /* calendar unreachable — stays pending */ }
-        }
+        // Receipts ship base64 so the record is independently checkable —
+        // `ots verify` does the final Bitcoin-inclusion step we can't.
+        const upgraded = await upgradePendingAnchors(env);
+        const anchors = await list<AnchorRow & { subject?: string }>(env.DB, 'anchor');
         return json({
-          anchors: anchors.map(({ receipt, ...a }) => ({ ...a, receiptBytes: receipt.length })),
-          note: 'receipts are OpenTimestamps proofs — verify with `ots verify`',
+          anchors: anchors.map((a) => ({
+            ...a, subject: a.subject ?? 'ledger-head',
+            receiptBytes: a.receipt.length, receipt: a.receipt,
+          })),
+          pendingUpgraded: upgraded,
+          note: 'receipts are OpenTimestamps proofs — status attested means a well-formed block attestation for this digest; `ots verify` confirms chain inclusion',
         });
       }
       if (req.method === 'GET' && seg[0] === 'ledger') {
@@ -5356,12 +5318,25 @@ export default {
           const head = await env.DB.prepare(
             'SELECT seq, hash FROM ledger ORDER BY seq DESC LIMIT 1',
           ).first<{ seq: number; hash: string }>();
+          // Ledger-head anchors ONLY — export-file anchors stamp a file
+          // digest, which is meaningless as coverage for a chain position
+          // (2026-11 DizAstraDex: the old id-ordered query surfaced one).
+          // Numeric seq order, subject returned, hash checked against the
+          // stored head at the anchor's own seq.
           const anchorRows = await env.DB.prepare(
             `SELECT json FROM entities WHERE kind='anchor'
-             AND json_extract(json,'$.seq')>=? ORDER BY id DESC LIMIT 1`,
+             AND json_extract(json,'$.seq')>=?
+             AND COALESCE(json_extract(json,'$.subject'),'ledger-head')='ledger-head'
+             AND id NOT LIKE 'anchor-file-%'
+             ORDER BY CAST(json_extract(json,'$.seq') AS INTEGER) ASC LIMIT 1`,
           ).bind(s).all<{ json: string }>();
           const anchor = anchorRows.results?.[0]
-            ? JSON.parse(String(anchorRows.results[0].json)) : null;
+            ? JSON.parse(String(anchorRows.results[0].json)) as {
+              seq: number; hash: string; calendar: string; status: string;
+              submittedAt: string; upgradedAt?: string; receipt?: string;
+              subject?: string;
+            } : null;
+          const anchoredHead = anchor ? await ledgerHeadAt(env.DB, anchor.seq) : null;
           return json({
             ok: true, seq: event.seq, event: {
               at: event.at, actor: event.actor, kind: event.kind,
@@ -5372,11 +5347,14 @@ export default {
               depth: (head?.seq ?? event.seq) - event.seq },
             integrity: 'recompute: GET /ledger/verify?seq=' + event.seq + '&verify=1',
             anchor: anchor ? {
+              subject: 'ledger-head',
               seq: anchor.seq, hash: anchor.hash, calendar: anchor.calendar,
               status: anchor.status, submittedAt: anchor.submittedAt,
               upgradedAt: anchor.upgradedAt ?? null,
+              hashMatchesHead: anchoredHead?.hash === anchor.hash,
+              receipt: anchor.receipt ?? null,
             } : null,
-            semantics: 'inclusion only — proves the record exists in the chain at this position; does not establish truthfulness, authorization, or outcome',
+            semantics: 'lookup with verification references — the receipt is the OTS proof over the ledger head at the anchor seq; `ots verify` confirms Bitcoin inclusion. Inclusion in the chain never establishes truthfulness, authorization, or outcome',
           });
         }
         if (seg[1] === 'verify') {

@@ -109,6 +109,12 @@ export const Possibility = z.object({
   cohort: z.string().optional(),             // e.g. 'mars-2026', 'kilifi-2025'
   arm: z.enum(['baseline', 'platform', 'delayed']).optional(),
   facilitation: z.enum(['full', 'minimal']).optional(),
+  // Round identity: which charter round/phase this card belongs to, and
+  // whether it's sample data. Both optional — absence is 'unclassified',
+  // and the export's manifest.round states the open status so a null
+  // pair reads as a pre-pilot record rather than a Mars outcome.
+  round: z.string().optional(),              // e.g. 'lovefund-pilot-1'
+  sample: z.boolean().optional(),
   // Data-model dimensions (encounter-configuration vocabulary): the
   // recurring occasion this card serves, and whom the outcome benefits.
   occasion: z.string().optional(),
@@ -443,6 +449,12 @@ export const Pledge = z.object({
   // hold the commitment as-is, release it only on filed delivery, or
   // refund. Recorded; the refund transition itself stays ledger-typed.
   disposition: z.enum(['hold', 'release-on-delivery', 'refund']).optional(),
+  // External deposit evidence — binding a pledge at quorum requires no
+  // funds (that's the assurance mechanism); when money actually moves on
+  // an external rail, the reference lives here so 'bound' is never
+  // misread as custody (2026-11 export review).
+  depositRef: z.string().optional(),         // tx hash / receipt id
+  rail: z.string().optional(),               // e.g. 'open-collective', 'cav', 'bank-transfer'
   demo: z.boolean().optional(),
 });
 export type Pledge = z.infer<typeof Pledge>;

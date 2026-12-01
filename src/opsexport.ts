@@ -818,6 +818,10 @@ async function signManifest(
       generatedAt: manifest.generatedAt, build: manifest.build,
       cut: manifest.cut, counts: manifest.counts, records: manifest.records,
       funnel: manifest.funnel, round: manifest.round,
+      // rulesEpochs + attesterModel joined the statement in the second
+      // review pass (2026-11-30) — rules-version boundaries and the
+      // attester-independence caveat were unsigned.
+      rulesEpochs: manifest.rulesEpochs, attesterModel: manifest.attesterModel,
       file_sha256: manifest.file_sha256,
     };
     const kid = `sf-export-${digest(String(jwk.x ?? '')).slice(0, 12)}`;

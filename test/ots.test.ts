@@ -3,7 +3,7 @@
 // was unsound (empty body, wrong commitment, still-pending, malformed).
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { verifyOtsReceipt } from '../src/ots.ts';
+import { verifyOtsReceipt, applyOtsOp } from '../src/ots.ts';
 
 const MAGIC = [
   0x00, 0x4f, 0x70, 0x65, 0x6e, 0x54, 0x69, 0x6d, 0x65, 0x73, 0x74, 0x61,
@@ -112,5 +112,74 @@ describe('verifyOtsReceipt', () => {
     const r = await verifyOtsReceipt(receipt, toHex(d));
     expect(r.verdict).toBe('attested');
     expect(r.attestations).toEqual(['pending', 'bitcoin']);
+  });
+});
+
+// 2026-11-30 DizAstraDex pass — the calendar protocol returns a raw
+// Timestamp serialization (tree only, no detached magic), op order was
+// inverted, and attestation payloads weren't validated.
+describe('raw Timestamp wire format (calendar responses)', () => {
+  it('a raw Timestamp with only a pending attestation is pending', async () => {
+    const d = digest('submitted');
+    const r = await verifyOtsReceipt(attestation(PENDING_TAG, uri), toHex(d));
+    expect(r.verdict).toBe('pending');
+  });
+
+  it('a raw Timestamp reaching bitcoin is attested', async () => {
+    const d = digest('submitted');
+    const r = await verifyOtsReceipt(
+      attestation(BTC_TAG, [...varuint(850000)]), toHex(d));
+    expect(r.verdict).toBe('attested');
+  });
+
+  it('a raw Timestamp with an op path is attested', async () => {
+    const d = digest('submitted');
+    const arg = digest('merkle-sibling');
+    const raw = cat(
+      Uint8Array.from([0xf0, 0x20, ...arg]),   // append
+      Uint8Array.from([0x08]),                  // sha256
+      attestation(BTC_TAG, [...varuint(850000)]),
+    );
+    const r = await verifyOtsReceipt(raw, toHex(d));
+    expect(r.verdict).toBe('attested');
+  });
+});
+
+describe('attestation payload validation (2026-11-30)', () => {
+  const d = digest('file-sha256');
+  it('an empty block-height payload is invalid, not attested', async () => {
+    const r = await verifyOtsReceipt(
+      cat(head(d), attestation(BTC_TAG, [])), toHex(d));
+    expect(r.verdict).toBe('invalid');
+    expect(r.detail).toMatch(/empty block-height/);
+  });
+
+  it('trailing bytes inside the height payload are invalid', async () => {
+    const r = await verifyOtsReceipt(
+      cat(head(d), attestation(BTC_TAG, [...varuint(850000), 0xff, 0xff])), toHex(d));
+    expect(r.verdict).toBe('invalid');
+  });
+
+  it('an empty pending URI is invalid', async () => {
+    const r = await verifyOtsReceipt(
+      cat(head(d), attestation(PENDING_TAG, [])), toHex(d));
+    expect(r.verdict).toBe('invalid');
+  });
+
+  it('a non-utf8 pending URI is invalid', async () => {
+    const r = await verifyOtsReceipt(
+      cat(head(d), attestation(PENDING_TAG, [0xff, 0xfe, 0xfd])), toHex(d));
+    expect(r.verdict).toBe('invalid');
+  });
+});
+
+describe('op order (upstream op.py semantics)', () => {
+  const msg = Uint8Array.from([1, 2, 3]);
+  const arg = Uint8Array.from([9]);
+  it('0xf0 append is msg + arg', async () => {
+    expect([...(await applyOtsOp(0xf0, arg, msg))!]).toEqual([1, 2, 3, 9]);
+  });
+  it('0xf1 prepend is arg + msg', async () => {
+    expect([...(await applyOtsOp(0xf1, arg, msg))!]).toEqual([9, 1, 2, 3]);
   });
 });

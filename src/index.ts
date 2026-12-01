@@ -3774,26 +3774,37 @@ export default {
           if (status !== 'quorum' && status !== 'completed')
             return err(`possibility is ${status} — only quorum/completed cards report`, 409);
           const iso = new Date().toISOString();
+          const summary = String(b.summary ?? '').trim().slice(0, 2000);
+          // A report without a summary isn't a report — report presence is
+          // not evidence of delivery quality (2026-11-30 DizAstraDex).
+          if (!summary) return err('summary required — a completion report must say what happened', 422);
           const report = {
-            summary: String(b.summary ?? '').slice(0, 2000),
+            summary,
             evidence: String(b.evidence ?? '').slice(0, 1000),
             learnings: String(b.learnings ?? '').slice(0, 2000), at: iso,
           };
-          await put(env.DB, 'possibility', p.id, { ...p, status: 'completed', report });
+          const writes: { kind: string; id: string; obj: unknown }[] = [
+            { kind: 'possibility', id: p.id,
+              obj: Possibility.parse({ ...p, status: 'completed', report }) },
+          ];
           const created: string[] = [];
           for (const t of (Array.isArray(b.nextNeeds) ? b.nextNeeds : []) as string[]) {
             const nid = `${p.id}-need-${String(t).toLowerCase().replace(/\W+/g, '-').slice(0, 24)}-${Date.now().toString(36)}-${created.length}`;
-            await put(env.DB, 'plannode', nid, PlanNode.parse({
+            writes.push({ kind: 'plannode', id: nid, obj: PlanNode.parse({
               id: nid, kind: 'need', label: String(t), canonical: canonicalize(String(t)),
               source: `possibility:${p.id}`, possibilityId: p.id,
               required: false, flaggedBy: String(b.by ?? p.declarerId),
               orgIds: [p.declarerId], placeId: p.place,
               tags: ['possibility', 'next'], timeframe: {},
-            }));
+            }) });
             created.push(nid);
           }
-          await ledgerAppend(env.DB, String(b.by ?? p.declarerId), 'possibility.completed',
-            { id: p.id, nextNeeds: created });
+          // Entity writes + provenance event in one batch — a failed ledger
+          // INSERT used to leave the card completed without its event
+          // (2026-11-30 review). ledgerAppendWith rolls the whole thing back.
+          await ledgerAppendWith(env.DB, writes,
+            { actor: String(b.by ?? p.declarerId), kind: 'possibility.completed',
+              payload: { id: p.id, nextNeeds: created } });
           return json({ ...p, status: 'completed', report, nextNeeds: created }, 201);
         }
         // Composed field report — report + participants + evidence +

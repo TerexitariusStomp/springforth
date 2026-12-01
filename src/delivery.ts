@@ -14,8 +14,11 @@ const DAY = 86_400_000;
 // Seeded fixtures mark `demo` explicitly; the demo-* id/actor convention
 // catches rows seeded before the flag existed. Public counts exclude
 // them; the export marks them rather than silently dropping rows.
-export function isDemo(p: { demo?: boolean; id: string; declarerId?: string; actor?: string }): boolean {
-  return p.demo === true || p.id.startsWith('demo-')
+export function isDemo(p: { demo?: boolean; sample?: boolean; id: string; declarerId?: string; actor?: string }): boolean {
+  // `sample` counts too — a fixture card stamped sample:true is not a real
+  // outcome no matter how ordinary its id looks (2026-11-30 DizAstraDex:
+  // sample rows entered the non-demo delivery counts).
+  return p.demo === true || p.sample === true || p.id.startsWith('demo-')
     || (p.declarerId ?? '').startsWith('demo-') || (p.actor ?? '').startsWith('demo-');
 }
 
@@ -108,15 +111,27 @@ export interface DeliveryCtx {
 export function deliveryFunnel(ctx: DeliveryCtx, now = Date.now()) {
   const real = ctx.poss.filter((p) => !isDemo(p));
   const statuses = real.map((p) => ({ p, s: effectiveStatus(p, now) }));
-  const quorumUp = statuses.filter((x) => x.s === 'quorum' || x.s === 'completed' || x.s === 'cancelled');
+  // Quorum attained = status quorum/completed, OR a cancelled card that had
+  // actually crossed quorum before the cancel (quorumAt). A pre-quorum
+  // cancellation never earned the quorum stage — and two of them used to
+  // mint a "repeat organizer" (2026-11-30 DizAstraDex).
+  const quorumUp = statuses.filter((x) =>
+    x.s === 'quorum' || x.s === 'completed' || (x.s === 'cancelled' && !!x.p.quorumAt));
   const delivered = statuses.filter((x) => !!x.p.report);
   const nodeToPoss = new Map(ctx.nodes.map((n) => [n.id, n.possibilityId]));
+  // Only positive oracle results count — a 'pending' or 'mismatch' check
+  // is not verification (2026-11-30 review).
   const checkedPoss = new Set(
-    ctx.checks.filter((c) => !c.demo)
+    ctx.checks.filter((c) => !c.demo && c.result === 'match')
       .map((c) => nodeToPoss.get(c.nodeId ?? '')).filter(Boolean) as string[]);
   const attestedPoss = new Set(
     ctx.attestations.map((a) => nodeToPoss.get(a.nodeId ?? '')).filter(Boolean) as string[]);
+  // 'verified' keeps the delivery doc's weak definition — delivered with at
+  // least one positive check OR an attestation. 'verifiedAttested' is the
+  // stricter charter sense: an attestation on the card's nodes. Both are
+  // emitted so the weaker count can't pass for the stronger one.
   const verified = delivered.filter((x) => checkedPoss.has(x.p.id) || attestedPoss.has(x.p.id));
+  const verifiedAttested = delivered.filter((x) => attestedPoss.has(x.p.id));
   // On-time: report filed at/before the card's quorum deadline. No
   // deadline → excluded from the rate entirely (not silently "late").
   const deadlineDelivered = delivered.filter((x) => x.p.deadline);
@@ -150,6 +165,7 @@ export function deliveryFunnel(ctx: DeliveryCtx, now = Date.now()) {
     quorum: quorumUp.length,
     delivered: delivered.length,
     verified: verified.length,
+    verifiedAttested: verifiedAttested.length,
     deadlineDelivered: deadlineDelivered.length,
     onTimeDelivered: onTime.length,
     onTimeRate: deadlineDelivered.length ? +(onTime.length / deadlineDelivered.length).toFixed(3) : null,

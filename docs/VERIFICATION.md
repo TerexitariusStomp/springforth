@@ -201,8 +201,11 @@ keyId fails, it does not fall back to the first key.
 `node scripts/verify-export.mjs` runs the whole check:
 file hash → ledger prefix → signature → anchor structure → funnel
 reconciliation. `--day YYYY-MM-DD` fetches the dated file
-(`/export/ops/<day>.ndjson`), never the live route; `--ledger` +
-`--file` runs fully offline. When the key is absent the manifest
+(`/export/ops/<day>.ndjson`), never the live route — a `--day`
+mismatch between argument and file date is a failure, not a warning.
+`--ledger` + `--file` runs fully offline; offline runs pass `--keys`
+with a local JWK Set (otherwise signature verification is skipped,
+explicitly). When the key is absent the manifest
 carries `signature: null` explicitly.
 
 ## EAS interop note

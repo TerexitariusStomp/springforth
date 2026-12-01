@@ -198,3 +198,61 @@ describe('deliveryFunnel — declared → quorum → delivered → verified', ()
     expect(f.sponsorRetention).toBe(1);
   });
 });
+
+// 2026-11-30 DizAstraDex pass — delivery-layer boundary cases.
+describe('deliveryFunnel — audit boundary cases (2026-11-30)', () => {
+  const now = Date.parse('2026-11-15T00:00:00Z');
+  const base = {
+    parts: [], pledges: [], advances: [], disruptions: [], nodes: [],
+    checks: [], attestations: [],
+  };
+  it('sample:true cards are excluded like demo rows', () => {
+    const f = deliveryFunnel({ ...base,
+      poss: [poss({ id: 'p-real' }), poss({ id: 'p-fixture', sample: true, status: 'completed' })] }, now);
+    expect(f.declared).toBe(1);
+    expect(f.demoExcluded).toBe(1);
+    expect(isDemo(poss({ id: 'x', sample: true }))).toBe(true);
+  });
+  it('a pre-quorum cancellation never reaches the quorum stage', () => {
+    const f = deliveryFunnel({ ...base,
+      poss: [
+        poss({ id: 'p-c1', status: 'cancelled', cancelledAt: '2026-10-20T00:00:00Z' }),
+        poss({ id: 'p-c2', status: 'cancelled', cancelledAt: '2026-10-21T00:00:00Z' }),
+      ] }, now);
+    expect(f.quorum).toBe(0);              // was 2 — and minted a repeat organizer
+    expect(f.repeatOrganizers).toBe(0);
+    // A card that DID cross quorum before cancelling still counts.
+    const f2 = deliveryFunnel({ ...base,
+      poss: [poss({ id: 'p-c3', status: 'cancelled',
+        quorumAt: '2026-10-10T00:00:00Z', cancelledAt: '2026-10-20T00:00:00Z' })] }, now);
+    expect(f2.quorum).toBe(1);
+  });
+  it('pending/mismatch oracle checks are not verification', () => {
+    const withReport = poss({ id: 'p-done', status: 'completed',
+      report: { summary: 'done', evidence: '', learnings: '', at: '2026-11-01T00:00:00Z' } });
+    const mk = (result: 'match' | 'mismatch' | 'pending') => ({
+      ...base, poss: [withReport],
+      nodes: [node({ id: 'n1', possibilityId: 'p-done' })],
+      checks: [{ id: 'c1', nodeId: 'n1', source: 's', result, at: 'x' } as never],
+      attestations: [],
+    });
+    expect(deliveryFunnel(mk('pending'), now).verified).toBe(0);
+    expect(deliveryFunnel(mk('mismatch'), now).verified).toBe(0);
+    expect(deliveryFunnel(mk('match'), now).verified).toBe(1);
+  });
+  it('verifiedAttested separates charter attestation from the weak count', () => {
+    const withReport = poss({ id: 'p-done', status: 'completed',
+      report: { summary: 'done', evidence: '', learnings: '', at: '2026-11-01T00:00:00Z' } });
+    const f = deliveryFunnel({ ...base, poss: [withReport],
+      nodes: [node({ id: 'n1', possibilityId: 'p-done' })],
+      checks: [{ id: 'c1', nodeId: 'n1', source: 's', result: 'match', at: 'x' } as never],
+      attestations: [] }, now);
+    expect(f.verified).toBe(1);            // weak: positive check
+    expect(f.verifiedAttested).toBe(0);    // no attestation — distinct
+    const f2 = deliveryFunnel({ ...base, poss: [withReport],
+      nodes: [node({ id: 'n1', possibilityId: 'p-done' })],
+      checks: [],
+      attestations: [{ id: 'a1', nodeId: 'n1', attester: 'x', schemaRef: 's', payload: '{}', at: 'x' } as never] }, now);
+    expect(f2.verifiedAttested).toBe(1);
+  });
+});

@@ -10,7 +10,7 @@ import {
   CouncilSeat, ForumPost, Question, CouncilDecision, Referral, TestCard,
   CommitmentPool, PoolExchange, Voucher, CoordinationEffort,
   OutcomeReport, Exposure, Intervention,
-  Advance, Disruption, Attestation,
+  Advance, Disruption, Attestation, Dispute,
   valueCoordinated, roundDemand, endowmentAccrual,
 } from './core';
 import {
@@ -119,6 +119,64 @@ export async function allocFor(env: Env, round: FundingRound, donations: Donatio
 
 /* ── loaders ──────────────────────────────────────────────────────── */
 
+// Pure review-metric helpers — extracted for boundary tests (2026-11-30
+// review found all three definitions leaky).
+// ADR numerator: actions that FOLLOW an intervention on the same target
+// within 72h — an action before the intervention can't be its response.
+export function adrWithinWindow(
+  actions: { possibilityId: string; at: string }[],
+  interventions: { targetId: string; at: string }[],
+  windowMs = 72 * 3_600_000,
+): number {
+  return actions.filter((a) =>
+    interventions.some((x) => x.targetId === a.possibilityId
+      && Date.parse(a.at) >= Date.parse(x.at)
+      && Date.parse(a.at) - Date.parse(x.at) < windowMs)).length;
+}
+
+// Resilience: actors re-declaring AFTER their own card expired — the new
+// declaration must postdate the expired card's deadline, not coexist.
+export function resilientDeclarers(
+  statuses: { p: Possibility; s: string }[],
+): string[] {
+  const expiredDeadline = new Map<string, number>();
+  for (const x of statuses.filter((x) => x.s === 'expired')) {
+    const d = Date.parse(x.p.deadline ?? x.p.createdAt);
+    expiredDeadline.set(x.p.declarerId,
+      Math.max(d, expiredDeadline.get(x.p.declarerId) ?? 0));
+  }
+  return [...expiredDeadline.keys()].filter((a) =>
+    statuses.some((x) => x.p.declarerId === a && x.s !== 'expired'
+      && Date.parse(x.p.createdAt) > (expiredDeadline.get(a) ?? 0)));
+}
+
+// Viable encounters (documented formula): positive outcome on a card
+// that is ATTESTED and UNDISPUTED — positive reports and completion
+// alone are not the formula.
+export function viableCards(
+  outcomes: { outcome: string; possibilityId: string }[],
+  atts: Attestation[],
+  claims: ImpactClaim[],
+  disputes: Dispute[],
+  nodeToPoss: Map<string, string | undefined>,
+): Set<string> {
+  const claimToPoss = new Map(claims.map((c) => [c.id, c.possibilityId]));
+  const attPoss = (a: Attestation) =>
+    (a.nodeId && nodeToPoss.get(a.nodeId))
+    || (a.claimId && claimToPoss.get(a.claimId)) || undefined;
+  const attestedSet = new Set(atts.map(attPoss).filter(Boolean) as string[]);
+  const attIdToPoss = new Map(atts.map((a) => [a.id, attPoss(a)]));
+  const disputedSet = new Set(disputes
+    .filter((d) => d.state === 'open')
+    .map((d) => d.targetKind === 'claim' ? claimToPoss.get(d.targetId)
+      : d.targetKind === 'attestation' ? attIdToPoss.get(d.targetId)
+      : undefined).filter(Boolean) as string[]);
+  return new Set(outcomes
+    .filter((o) => o.outcome === 'positive'
+      && attestedSet.has(o.possibilityId) && !disputedSet.has(o.possibilityId))
+    .map((o) => o.possibilityId));
+}
+
 // GET /metrics — north-star + funnel metrics incl. valueByCurrency.
 export async function loadMetrics(env: Env) {
   const [poss, parts, apps, recs, { dons, matchByNeed }, nodes] = await Promise.all([
@@ -141,7 +199,8 @@ export async function loadMetrics(env: Env) {
   const weeks = Math.max(1, (now - first) / (7 * 86_400_000));
   const [passes, questions, decisions, referrals, interests, tests, seats,
     clcPools, clcVouchers, clcTracks, clcExchanges, efforts,
-    outcomes, exposures, interventions] = await Promise.all([
+    outcomes, exposures, interventions,
+    metricAtts, metricClaims, metricDisputes] = await Promise.all([
     list<Pass>(env.DB, 'pass'), list<Question>(env.DB, 'question'),
     list<CouncilDecision>(env.DB, 'decision'), list<Referral>(env.DB, 'referral'),
     list<Interest>(env.DB, 'interest'), list<TestCard>(env.DB, 'test'),
@@ -160,6 +219,11 @@ export async function loadMetrics(env: Env) {
     list<OutcomeReport>(env.DB, 'outcome-report'),
     list<Exposure>(env.DB, 'exposure'),
     list<Intervention>(env.DB, 'intervention'),
+    // viable-encounter inputs — the documented formula is attested AND
+    // undisputed AND positive, not positive+completed (2026-11-30 review).
+    list<Attestation>(env.DB, 'attestation'),
+    list<ImpactClaim>(env.DB, 'claim'),
+    list<Dispute>(env.DB, 'dispute'),
   ]);
   const expiringSoon = statuses.filter((x) =>
     (x.s === 'active' || x.s === 'draft') && x.p.deadline
@@ -337,20 +401,18 @@ export async function loadMetrics(env: Env) {
       // ADR: actions within 72h of an intervention on the same target.
       const intervened = new Set(interventions
         .filter((x) => x.targetKind === 'possibility').map((x) => x.targetId));
-      const adrNumerator = [...parts, ...interests].filter((a) =>
-        intervened.has(a.possibilityId)
-        && interventions.some((x) => x.targetId === a.possibilityId
-          && Math.abs(Date.parse(a.at) - Date.parse(x.at)) < 72 * 3_600_000)).length;
+      const adrNumerator = adrWithinWindow(
+        [...parts, ...interests].filter((a) => intervened.has(a.possibilityId)),
+        interventions);
       // concentration: top-decile pseudonymous actor share of joins.
       const joinCounts = new Map<string, number>();
       for (const x of parts) joinCounts.set(x.actor, (joinCounts.get(x.actor) ?? 0) + 1);
       const joinSorted = [...joinCounts.values()].sort((a, b) => b - a);
       const topN = Math.max(1, Math.ceil(joinSorted.length * 0.1));
-      // resilience: actors re-declaring after an expiry of their own.
-      const expiredDeclarers = new Set(statuses.filter((x) => x.s === 'expired')
-        .map((x) => x.p.declarerId));
-      const resilient = [...expiredDeclarers].filter((a) =>
-        statuses.some((x) => x.p.declarerId === a && x.s !== 'expired'));
+      // resilience: actors re-declaring AFTER an expiry of their own.
+      const expiredDeclarers = new Set(
+        statuses.filter((x) => x.s === 'expired').map((x) => x.p.declarerId));
+      const resilient = resilientDeclarers(statuses);
       // ORR: actors with repeat joins on facilitation-minimal cards,
       // over actors with any first action — null until an arm exists.
       const minFacIds = new Set(minimalFac.map((x) => x.p.id));
@@ -359,8 +421,7 @@ export async function loadMetrics(env: Env) {
         minFacActors.set(x.actor, (minFacActors.get(x.actor) ?? 0) + 1);
       }
       const firstActionActors = new Set(parts.map((x) => x.actor));
-      const viableSurveyed = new Set(outcomes.filter((o) => o.outcome === 'positive')
-        .map((o) => o.possibilityId));
+      const viableSurveyed = viableCards(outcomes, metricAtts, metricClaims, metricDisputes, nodeToPoss);
       return {
         effortReports: efforts.length,
         effortHours: Math.round(effortHours * 100) / 100,

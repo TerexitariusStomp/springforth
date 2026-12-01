@@ -362,3 +362,39 @@ Anchoring (still in-file, `anchor` records):
   own dedupe key; a partial or total initial failure retries on the
   unchanged cut (the marker is written only on full coverage), and
   the fast path re-attempts missing coverage on the next refresh.
+
+## v1.7 follow-up fixes (2026-11-30, second-round review)
+
+A second independent review (42 isolated scenarios, Gitcoin thread
+post #70) found boundary issues inside the v1.7 work:
+
+- **OTS receipts.** Calendars return the raw `Timestamp`
+  serialization, not the detached-file format — receipts now parse
+  either. `OpAppend`/`OpPrepend` argument order matched upstream
+  `op.py` (was inverted). Attestation payloads are validated — a
+  bitcoin/litecoin attestation needs a nonempty varuint block-height
+  payload and a `pending` attestation needs a nonempty valid UTF-8
+  URI, otherwise `invalid` instead of `attested`.
+- **Delivery funnel.** `sample: true` cards are excluded like
+  `demo`. Cancelled cards only reach the `quorum` stage when the
+  card actually crossed quorum first (`quorumAt`) — a pre-quorum
+  cancellation no longer inflates quorum or mints a repeat
+  organizer. `verified` counts only positive checks
+  (`result === 'match'`) or attestations — pending/mismatch checks
+  are not verification; `verifiedAttested` reports the stricter
+  attestation count separately.
+- **Completion endpoint.** A report requires a non-blank summary,
+  and the card update + ledger event land in one atomic batch
+  (`ledgerAppendWith`) — a failed insert can't leave a completed
+  card with no ledger event.
+- **Review metrics.** ADR counts actions *following* an intervention
+  within 72h (was absolute-difference, which counted actions before
+  the intervention). Resilience requires a declaration *after* the
+  expired card's deadline (an older surviving card no longer
+  counts). `viableRateSurveyed` applies the documented formula —
+  positive outcome + attested + undisputed — not just positive +
+  completed.
+- **Signed statement.** The v2 statement now includes `rulesEpochs`
+  and `attesterModel` — both were unsigned manifest fields.
+- **Verifier.** `--day` date mismatches fail instead of warning;
+  offline runs document `--keys` for local JWK Sets.

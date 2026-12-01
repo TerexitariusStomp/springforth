@@ -60,7 +60,7 @@ if (lines.length < 2) fail('export has no manifest line');
 const manifest = JSON.parse(lines[lines.length - 1]);
 if (manifest.type !== 'manifest') fail('last line is not a manifest');
 if (day && manifest.generatedAt?.slice(0, 10) !== day)
-  console.log(`WARN  --day ${day} but manifest.generatedAt is ${manifest.generatedAt}`);
+  fail(`--day ${day} but manifest.generatedAt is ${manifest.generatedAt} — wrong file, not a warning`);
 
 const results = [];
 const check = (name, ok, detail = '') => {
@@ -145,6 +145,7 @@ if (manifest.signature == null) {
           generatedAt: manifest.generatedAt, build: manifest.build,
           cut: manifest.cut, counts: manifest.counts, records: manifest.records,
           funnel: manifest.funnel, round: manifest.round,
+          rulesEpochs: manifest.rulesEpochs, attesterModel: manifest.attesterModel,
           file_sha256: manifest.file_sha256,
         };
         const diff = Object.keys(want).filter((k) =>

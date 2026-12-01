@@ -1,7 +1,8 @@
-// Minimal OpenTimestamps detached-timestamp verifier.
+// Minimal OpenTimestamps timestamp verifier.
 //
-// Parses a .ots receipt and checks that a completed attestation binds to
-// the exact digest we submitted — the checks the 2026-11 external review
+// Parses a receipt — detached .ots file or raw Timestamp serialization —
+// and checks that a completed attestation binds to the exact digest we
+// submitted — the checks the 2026-11 external review
 // (DizAstraDex) asked for instead of "HTTP 200 → attested":
 //   - structural parse against the real format (not a status label)
 //   - the committed file digest must equal our anchor subject
@@ -111,43 +112,84 @@ async function* branchInner(
 ) {
   if (tag === 0x00) {                // attestation — terminal for this path
     const attTag = hex(r.bytes(8));
-    r.varbytes(MAX_MSG);             // payload (uri / block height / etc.)
+    const payload = r.varbytes(MAX_MSG);
+    // Validate the payload by attestation type — a structurally read tag
+    // with a garbage payload is a corrupt receipt, not an attestation
+    // (2026-11-30 DizAstraDex: empty/unfinished Bitcoin-height payloads
+    // and malformed pending URIs used to pass).
+    if (attTag === TAG_BITCOIN || attTag === TAG_LITECOIN || attTag === TAG_ETHEREUM) {
+      // Block-header attestations carry exactly one varuint block height.
+      if (!payload.length) throw new Error('empty block-height attestation');
+      const pr = new Reader(payload);
+      pr.varuint();
+      if (!pr.done) throw new Error('trailing bytes in block-height attestation');
+    } else if (attTag === TAG_PENDING) {
+      // PendingAttestation payload is a utf-8 calendar URI — nonempty
+      // and decodable, or the receipt is corrupt.
+      if (!payload.length) throw new Error('empty pending attestation');
+      try { new TextDecoder('utf-8', { fatal: true }).decode(payload); }
+      catch { throw new Error('malformed pending-attestation URI'); }
+    }
     yield { tag: attTag, bound: true };
     return;
   }
-  let next: Uint8Array | null;
-  switch (tag) {
-    case 0xf0: { const arg = r.varbytes(MAX_MSG); next = concat(arg, msg); break; }
-    case 0xf1: { const arg = r.varbytes(MAX_MSG); next = concat(msg, arg); break; }
-    case 0xf2: next = Uint8Array.from([...msg].reverse()); break;
-    case 0xf3: next = new TextEncoder().encode(hex(msg)); break;
-    case 0x08: next = await sha('SHA-256', msg); break;
-    case 0x02: next = await sha('SHA-1', msg); break;
-    case 0x03: case 0x67:            // ripemd160 / keccak — not in WebCrypto
-      yield { tag: 'uncomputable', bound: false };
-      return;
-    default:
-      throw new Error(`unknown op 0x${tag.toString(16)}`);
+  // Binary ops read an arg; unary ops don't.
+  const arg = (tag === 0xf0 || tag === 0xf1) ? r.varbytes(MAX_MSG) : new Uint8Array(0);
+  if (tag === 0x03 || tag === 0x67) {   // ripemd160 / keccak — not in WebCrypto
+    yield { tag: 'uncomputable', bound: false };
+    return;
   }
+  const next = await applyOtsOp(tag, arg, msg);
+  if (next === null) throw new Error(`unknown op 0x${tag.toString(16)}`);
   yield* walk(r, next, depth + 1, budget);
 }
 
-// Verify a detached .ots receipt against the hex digest it should commit.
+// Op transforms per upstream opentimestamps/core/op.py — exported so the
+// order is testable: a parseable path "binds" either direction, so the
+// inverted-order finding (2026-11-30 DizAstraDex) is only lockable here.
+export async function applyOtsOp(
+  tag: number, arg: Uint8Array, msg: Uint8Array,
+): Promise<Uint8Array | null> {
+  switch (tag) {
+    case 0xf0: return concat(msg, arg);       // OpAppend:  msg + arg
+    case 0xf1: return concat(arg, msg);       // OpPrepend: arg + msg
+    case 0xf2: return Uint8Array.from([...msg].reverse());
+    case 0xf3: return new TextEncoder().encode(hex(msg));
+    case 0x08: return sha('SHA-256', msg);
+    case 0x02: return sha('SHA-1', msg);
+    default: return null;
+  }
+}
+
+// Verify an OTS receipt against the hex digest it should commit. Two wire
+// shapes exist on the calendar protocol (2026-11-30 DizAstraDex: the
+// submit helper only accepted the first):
+//   - detached .ots file: magic + version + hashop + digest + tree —
+//     what `ots verify` and upgrades produce
+//   - raw Timestamp serialization: the tree alone, evaluated from the
+//     submitted digest — what POST /digest and GET /timestamp return
+// For the raw form there is no embedded digest to compare — the check IS
+// that op-paths starting from our digest reach attestations.
 export async function verifyOtsReceipt(
   receipt: Uint8Array, digestHex: string,
 ): Promise<OtsResult> {
   try {
     if (!receipt.length) return { verdict: 'invalid', attestations: [], detail: 'empty receipt' };
     const r = new Reader(receipt);
-    if (!eq(r.bytes(MAGIC.length), MAGIC))
-      return { verdict: 'invalid', attestations: [], detail: 'bad magic' };
-    if (r.byte() !== 1) return { verdict: 'invalid', attestations: [], detail: 'unsupported major version' };
-    const hashOp = r.byte();
-    if (hashOp !== 0x08)
-      return { verdict: 'invalid', attestations: [], detail: `file hash op 0x${hashOp.toString(16)} — sha256 expected` };
     const expected = Uint8Array.from(digestHex.match(/../g)!.map((h) => parseInt(h, 16)));
-    if (expected.length !== 32 || !eq(r.bytes(32), expected))
-      return { verdict: 'invalid', attestations: [], detail: 'committed digest mismatch' };
+    if (expected.length !== 32)
+      return { verdict: 'invalid', attestations: [], detail: 'bad expected digest' };
+    const detached = receipt.length > MAGIC.length
+      && eq(receipt.subarray(0, MAGIC.length), MAGIC);
+    if (detached) {
+      r.bytes(MAGIC.length);
+      if (r.byte() !== 1) return { verdict: 'invalid', attestations: [], detail: 'unsupported major version' };
+      const hashOp = r.byte();
+      if (hashOp !== 0x08)
+        return { verdict: 'invalid', attestations: [], detail: `file hash op 0x${hashOp.toString(16)} — sha256 expected` };
+      if (!eq(r.bytes(32), expected))
+        return { verdict: 'invalid', attestations: [], detail: 'committed digest mismatch' };
+    }
 
     const atts: string[] = [];
     let uncomputable = false;

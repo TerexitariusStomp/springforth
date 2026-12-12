@@ -98,18 +98,30 @@ function buildFundingComputationFromRows(
 export async function buildFundingComputation(
   env: DbEnv, round: FundingRound, donations: Donation[],
 ): Promise<FundingComputation> {
-  const [checksAll, govParams, walletsAll, apps] = await Promise.all([
-    list<OracleCheck>(env.DB, 'oracle-check'),
-    list<GovernanceParam>(env.DB, 'gov-param'),
-    list<ActorWallet>(env.DB, 'actor-wallet'),
-    list<Appreciation>(env.DB, 'appreciation'),
-  ]);
-  const edges = round.trustEpoch != null
-    ? await epochEdges(env.DB, round.trustEpoch)
-        .then((e) => e ?? Promise.reject(new Error(`pinned trust epoch ${round.trustEpoch} missing`)))
-    : trustEdges(apps);
+  const statements = [
+    dbSelect(env.DB, 'oracle-check'),
+    dbSelect(env.DB, 'gov-param'),
+    dbSelect(env.DB, 'actor-wallet'),
+    dbSelect(env.DB, 'appreciation'),
+  ];
+  if (round.trustEpoch != null)
+    statements.push(env.DB.prepare(
+      "SELECT json FROM entities WHERE kind='trust-epoch-data' AND id=?",
+    ).bind(epochId(round.trustEpoch)));
+  const rs = await env.DB.batch(statements);
+  const checksAll = entityRows<OracleCheck>(rs[0]);
+  const govParams = entityRows<GovernanceParam>(rs[1]);
+  const walletsAll = entityRows<ActorWallet>(rs[2]);
+  const apps = entityRows<Appreciation>(rs[3]);
+  const trustData = round.trustEpoch != null ? entityRow<TrustEpochData>(rs[4]) : null;
+  if (round.trustEpoch != null && !trustData)
+    throw new Error(`pinned trust epoch ${round.trustEpoch} missing`);
+  const edges = round.trustEpoch != null ? trustData!.edges : trustEdges(apps);
   return buildFundingComputationFromRows(round, { donations, checksAll, govParams, walletsAll, apps }, edges);
 }
+
+const dbSelect = (db: D1Database, kind: string) =>
+  db.prepare('SELECT json FROM entities WHERE kind=? ORDER BY id').bind(kind);
 
 type BatchResult = { results?: Record<string, unknown>[] };
 const entityRows = <T,>(r: unknown): T[] =>
@@ -617,6 +629,69 @@ export async function frozenFundingRows(env: DbEnv, round: FundingRound, donatio
     }
   }
   return buildFundingComputation(env, round, donations).then((x) => x.rows);
+}
+
+// Multi-round variant for read-heavy hub pages. Frozen snapshots, pinned
+// epochs, and the shared mutable input tables are fetched in bounded batches
+// instead of one proxied HTTP round-trip per round. Semantics are identical
+// to frozenFundingRows: frozen output wins for closed rounds; missing legacy
+// snapshots fall back to recomputation; a missing pinned epoch is an error.
+export async function frozenFundingRowsForRounds(
+  env: DbEnv, rounds: FundingRound[], donations: Donation[],
+): Promise<Map<string, NodeMatch[]>> {
+  const out = new Map<string, NodeMatch[]>();
+  if (!rounds.length) return out;
+  const epochs = [...new Set(rounds.map((r) => r.trustEpoch)
+    .filter((x): x is number => x != null))];
+  const closed = rounds.filter((r) => r.state !== 'open');
+  const firstBatch = [];
+  if (epochs.length) {
+    firstBatch.push(env.DB.prepare(
+      `SELECT json FROM entities WHERE kind='trust-epoch-data' AND id IN (${epochs.map(() => '?').join(',')}) ORDER BY id`,
+    ).bind(...epochs.map(epochId) as never[]));
+  }
+  if (closed.length) {
+    firstBatch.push(env.DB.prepare(
+      `SELECT json FROM entities WHERE kind=? AND id IN (${closed.map(() => '?').join(',')}) ORDER BY id`,
+    ).bind(ALLOCATION_SNAPSHOT_DATA_KIND,
+      ...closed.map((r) => `alloc-funding-round-${r.id}`) as never[]));
+  }
+  const first = firstBatch.length ? await env.DB.batch(firstBatch) : [];
+  let cursor = 0;
+  const epochRows = epochs.length ? entityRows<TrustEpochData>(first[cursor++]) : [];
+  const snapshotRows = closed.length ? entityRows<AllocationSnapshotData>(first[cursor++]) : [];
+  const epochByNumber = new Map(epochRows.map((x) => [x.epoch, x]));
+  const snapshotByRound = new Map(snapshotRows.map((x) => [x.subjectId, x]));
+
+  const needsCompute: FundingRound[] = [];
+  for (const round of rounds) {
+    const data = round.state !== 'open' ? snapshotByRound.get(round.id) : undefined;
+    if (data) out.set(round.id, ((data.output.rows ?? []) as NodeMatch[]).map((r) => ({ ...r })));
+    else needsCompute.push(round);
+  }
+  if (!needsCompute.length) return out;
+
+  const rs = await env.DB.batch([
+    dbSelect(env.DB, 'oracle-check'),
+    dbSelect(env.DB, 'gov-param'),
+    dbSelect(env.DB, 'actor-wallet'),
+    dbSelect(env.DB, 'appreciation'),
+  ]);
+  const shared = {
+    donations,
+    checksAll: entityRows<OracleCheck>(rs[0]),
+    govParams: entityRows<GovernanceParam>(rs[1]),
+    walletsAll: entityRows<ActorWallet>(rs[2]),
+    apps: entityRows<Appreciation>(rs[3]),
+  } satisfies FundingInputRows;
+  for (const round of needsCompute) {
+    const trustData = round.trustEpoch != null ? epochByNumber.get(round.trustEpoch) : null;
+    if (round.trustEpoch != null && !trustData)
+      throw new Error(`pinned trust epoch ${round.trustEpoch} missing`);
+    const edges = round.trustEpoch != null ? trustData!.edges : trustEdges(shared.apps);
+    out.set(round.id, buildFundingComputationFromRows(round, shared, edges).rows);
+  }
+  return out;
 }
 
 export function buildRetroComputation(

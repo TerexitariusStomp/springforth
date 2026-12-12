@@ -105,6 +105,23 @@ export async function listWhere<T>(db: D1Database, kind: string, where: string, 
   return (r.results ?? []).map((x) => JSON.parse(x.json) as T);
 }
 
+// Batched entity reads — one D1 round trip for independent list queries.
+// Hot hub pages use this to stay below the free-plan subrequest ceiling
+// when env.DB is the cross-account HTTP proxy: each unbatched prepare is
+// otherwise another billable subrequest from the edge Worker.
+export type EntityRead = { kind: string; where?: string; binds?: unknown[] };
+
+export async function listWhereBatch<T = unknown>(
+  db: D1Database, reads: EntityRead[],
+): Promise<T[][]> {
+  const rs = await db.batch(reads.map((r) => {
+    const sql = `SELECT json FROM entities WHERE kind=?${r.where ? ` AND ${r.where}` : ''} ORDER BY id`;
+    return db.prepare(sql).bind(r.kind, ...(r.binds ?? []) as never[]);
+  }));
+  return rs.map((r) => (((r as { results?: { json?: unknown }[] } | undefined)?.results ?? []))
+    .map((row) => JSON.parse(String(row.json)) as T));
+}
+
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
 const eventHash = (e: { seq: number; at: string; actor: string; kind: string; payload: unknown; prev_hash: string }) =>
   digest(JSON.stringify([e.seq, e.at, e.actor, e.kind, e.payload, e.prev_hash]));

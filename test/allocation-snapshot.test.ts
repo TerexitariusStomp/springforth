@@ -5,6 +5,7 @@ import type { D1Database } from '@cloudflare/workers-types';
 import { put, get, ledgerAppend } from '../src/store.ts';
 import {
   buildFundingComputation, freezeFundingAllocation, freezeRetroAllocation, frozenFundingRows,
+  frozenFundingRowsForRounds,
   hashesMatch, verifyFundingSnapshot, verifyRetroSnapshot,
 } from '../src/allocation.ts';
 import { canonicalJson, sha256Canonical } from '../src/canon.ts';
@@ -120,6 +121,30 @@ describe('canonical allocation snapshots', () => {
     });
     const rows = await frozenFundingRows({ DB }, { ...round, state: 'allocated' }, donations);
     expect(rows.find((r) => r.needNodeId === 'need-a')?.match).toBe(60);
+  });
+
+  it('batched multi-round rows match frozen and live single-round semantics', async () => {
+    const { DB } = await seed();
+    const openRound: FundingRound = {
+      ...round, id: 'round-open', eligibleNeedIds: ['need-open'],
+    };
+    const openDonation: Donation = {
+      id: 'd4', roundId: openRound.id, needNodeId: 'need-open', donor: 'dora',
+      amount: 9, currency: 'USD', settlement: 'settled', at: '2026-01-04T00:00:00.000Z',
+    };
+    await put(DB, 'round', openRound.id, openRound);
+    await put(DB, 'donation', openDonation.id, openDonation);
+    await freezeFundingAllocation({ DB }, round);
+    await put(DB, 'gov-param', 'qf.capPct', {
+      id: 'qf.capPct', value: '0.2', setBy: 'test', updatedAt: new Date().toISOString(),
+    });
+    const closedRound = { ...round, state: 'allocated' as const };
+    const allDonations = [...donations, openDonation];
+    const multi = await frozenFundingRowsForRounds({ DB }, [closedRound, openRound], allDonations);
+    expect(multi.get(closedRound.id)).toEqual(await frozenFundingRows({ DB }, closedRound, allDonations));
+    expect(multi.get(openRound.id)).toEqual(await frozenFundingRows({ DB }, openRound, allDonations));
+    expect(multi.get(closedRound.id)?.find((r) => r.needNodeId === 'need-a')?.match).toBe(60);
+    expect(multi.get(openRound.id)?.find((r) => r.needNodeId === 'need-open')?.match).toBe(20);
   });
 
   it('detects input tampering through hash verification', async () => {

@@ -27,9 +27,9 @@ import { ecocycleStage, ecocycleTraps } from './data/ecocycle.ts';
 import { enactmentStats } from './data/knowledge.ts';
 import { SOURCES, evidenceBoost } from './oracle';
 import { latestTrustEpoch } from './trustgraph.js';
-import { frozenFundingRows } from './allocation.ts';
+import { frozenFundingRows, frozenFundingRowsForRounds } from './allocation.ts';
 import { deliveryFunnel, isDemo } from './delivery.ts';
-import { list, listWhere, ledgerEventsMentioning, ledgerTail, ledgerVerifyIncremental } from './store.js';
+import { list, listWhere, listWhereBatch, ledgerEventsMentioning, ledgerTail, ledgerVerifyIncremental } from './store.js';
 import type { Env } from './index.js';
 
 // Volunteer-time benchmark (treasury lane): ONS Household Satellite
@@ -58,22 +58,20 @@ export interface Snapshot { nodeId: string; key?: string; source: string; value:
 // Donations + derived match per need node (match is computed per round,
 // mapped back by needNodeId). Shared by the deck and /metrics.
 export async function fundingMaps(env: Env) {
-  const [dons, rnds] = await Promise.all([
-    list<Donation>(env.DB, 'donation'), list<FundingRound>(env.DB, 'round'),
-  ]);
+  const [dons, rnds, pledges, nodes] = (await listWhereBatch(env.DB, [
+    { kind: 'donation' }, { kind: 'round' }, { kind: 'pledge' }, { kind: 'plannode' },
+  ])) as [Donation[], FundingRound[], Pledge[], PlanNode[]];
   const matchByNeed = new Map<string, { needNodeId: string; amount: number; currency: string }>();
-  const [pledges, nodes] = await Promise.all([
-    list<Pledge>(env.DB, 'pledge'), list<PlanNode>(env.DB, 'plannode'),
-  ]);
   const needPoss = new Map(nodes.filter((n) => n.possibilityId != null)
     .map((n) => [n.id, n.possibilityId!]));
-  for (const r of rnds) {
-    // Demand gate + endowment: locked rounds contribute no match — proven
-    // demand before treasury flows (Commons mechanic); endowment never
-    // allocates its locked principal.
-    if (r.endowment || !roundDemand(r, pledges, needPoss).active) continue;
-    const alloc = await allocFor(env, r, dons.filter((d) => d.roundId === r.id));
-    for (const a of alloc) {
+  // Demand gate + endowment: locked rounds contribute no match — proven
+  // demand before treasury flows (Commons mechanic); endowment never
+  // allocates its locked principal.
+  const allocating = rnds.filter((r) =>
+    !r.endowment && roundDemand(r, pledges, needPoss).active);
+  const rowsByRound = await frozenFundingRowsForRounds(env, allocating, dons);
+  for (const r of allocating) {
+    for (const a of rowsByRound.get(r.id) ?? []) {
       // Two rounds can fund the same need — matches accumulate per currency.
       const key = `${a.needNodeId}|${r.matchingFund.currency}`;
       const prev = matchByNeed.get(key);
@@ -153,11 +151,17 @@ export function viableCards(
 
 // GET /metrics — north-star + funnel metrics incl. valueByCurrency.
 export async function loadMetrics(env: Env) {
-  const [poss, parts, apps, recs, { dons, matchByNeed }, nodes] = await Promise.all([
-    list<Possibility>(env.DB, 'possibility'), list<Participation>(env.DB, 'participation'),
-    list<Appreciation>(env.DB, 'appreciation'), list<OverlapRecord>(env.DB, 'overlap'),
-    fundingMaps(env), list<PlanNode>(env.DB, 'plannode'),
+  const [baseRows, funding] = await Promise.all([
+    listWhereBatch(env.DB, [
+      { kind: 'possibility' }, { kind: 'participation' }, { kind: 'appreciation' },
+      { kind: 'overlap' }, { kind: 'plannode' },
+    ]),
+    fundingMaps(env),
   ]);
+  const [poss, parts, apps, recs, nodes] = baseRows as [
+    Possibility[], Participation[], Appreciation[], OverlapRecord[], PlanNode[],
+  ];
+  const { dons, matchByNeed } = funding;
   const now = Date.now();
   // Demo separation (MKT-03): seeded fixtures never pass as real outcomes —
   // headline counts run on non-demo cards; the demo tally is reported
@@ -171,34 +175,37 @@ export async function loadMetrics(env: Env) {
   const completedApps = apps.filter((a) => a.possibilityId && completedIds.has(a.possibilityId)).length;
   const first = Math.min(...statuses.map((x) => Date.parse(x.p.createdAt)), now);
   const weeks = Math.max(1, (now - first) / (7 * 86_400_000));
+  const metricRows = await listWhereBatch(env.DB, [
+    { kind: 'pass' }, { kind: 'question' }, { kind: 'decision' }, { kind: 'referral' },
+    { kind: 'interest' }, { kind: 'test' }, { kind: 'council-seat' },
+    // CLC lane — filtered reads, projections only (source:'clc').
+    { kind: 'commitment-pool', where: "json_extract(json,'$.source')='clc'" },
+    { kind: 'voucher', where: "json_extract(json,'$.source')='clc'" },
+    { kind: 'clc-track' },
+    { kind: 'pool-exchange', where: "json_extract(json,'$.source')='clc'" },
+    // Self-reported coordination hours — the leverage denominator.
+    { kind: 'coordination-effort' },
+    // Beacon-review lane — outcomes (surveyed outcomes), exposures
+    // (OIR denominator), interventions (ADR denominator).
+    { kind: 'outcome-report' }, { kind: 'exposure' }, { kind: 'intervention' },
+    // viable-encounter inputs — the documented formula is attested AND
+    // undisputed AND positive, not positive+completed (2026-11-30 review).
+    { kind: 'attestation' }, { kind: 'claim' }, { kind: 'dispute' },
+    // Reads reused below for evidence coverage and the delivery funnel;
+    // keeping them in this one batch is what lets /impact fit the free-plan
+    // subrequest ceiling through the cross-account D1 proxy.
+    { kind: 'oracle-check' }, { kind: 'pledge' }, { kind: 'advance' }, { kind: 'disruption' },
+  ]);
   const [passes, questions, decisions, referrals, interests, tests, seats,
     clcPools, clcVouchers, clcTracks, clcExchanges, efforts,
     outcomes, exposures, interventions,
-    metricAtts, metricClaims, metricDisputes] = await Promise.all([
-    list<Pass>(env.DB, 'pass'), list<Question>(env.DB, 'question'),
-    list<CouncilDecision>(env.DB, 'decision'), list<Referral>(env.DB, 'referral'),
-    list<Interest>(env.DB, 'interest'), list<TestCard>(env.DB, 'test'),
-    list<CouncilSeat>(env.DB, 'council-seat'),
-    // CLC lane — filtered reads, projections only (source:'clc').
-    listWhere<CommitmentPool>(env.DB, 'commitment-pool',
-      "json_extract(json,'$.source')='clc'"),
-    listWhere<Voucher>(env.DB, 'voucher', "json_extract(json,'$.source')='clc'"),
-    list<{ id: string; status: string }>(env.DB, 'clc-track'),
-    listWhere<PoolExchange>(env.DB, 'pool-exchange',
-      "json_extract(json,'$.source')='clc'"),
-    // Self-reported coordination hours — the leverage denominator.
-    list<CoordinationEffort>(env.DB, 'coordination-effort'),
-    // Beacon-review lane — outcomes (surveyed outcomes), exposures
-    // (OIR denominator), interventions (ADR denominator).
-    list<OutcomeReport>(env.DB, 'outcome-report'),
-    list<Exposure>(env.DB, 'exposure'),
-    list<Intervention>(env.DB, 'intervention'),
-    // viable-encounter inputs — the documented formula is attested AND
-    // undisputed AND positive, not positive+completed (2026-11-30 review).
-    list<Attestation>(env.DB, 'attestation'),
-    list<ImpactClaim>(env.DB, 'claim'),
-    list<Dispute>(env.DB, 'dispute'),
-  ]);
+    metricAtts, metricClaims, metricDisputes,
+    checks, pledges, advances, disruptions] = metricRows as [
+    Pass[], Question[], CouncilDecision[], Referral[], Interest[], TestCard[], CouncilSeat[],
+    CommitmentPool[], Voucher[], { id: string; status: string }[], PoolExchange[],
+    CoordinationEffort[], OutcomeReport[], Exposure[], Intervention[],
+    Attestation[], ImpactClaim[], Dispute[], OracleCheck[], Pledge[], Advance[], Disruption[],
+  ];
   const expiringSoon = statuses.filter((x) =>
     (x.s === 'active' || x.s === 'draft') && x.p.deadline
     && Date.parse(x.p.deadline) - now < 3 * 86_400_000).length;
@@ -217,7 +224,6 @@ export async function loadMetrics(env: Env) {
     || interests.some((i) => i.possibilityId === r.possibilityId && i.actor === r.toActor)).length;
   // Evidence coverage: quorum/completed cards carrying at least one
   // oracle check on their nodes or a filed completion report.
-  const checks = await list<OracleCheck>(env.DB, 'oracle-check');
   const nodeToPoss = new Map(nodes.map((n) => [n.id, n.possibilityId]));
   const checkedPoss = new Set(checks.map((c) => nodeToPoss.get(c.nodeId ?? '')).filter(Boolean));
   const activatedIds = statuses.filter((x) => x.s === 'quorum' || x.s === 'completed').map((x) => x.p);
@@ -267,10 +273,8 @@ export async function loadMetrics(env: Env) {
     // delivered → verified, plus on-time rate, sponsor retention and
     // rescued-share. Demo/seeded cards excluded from every count.
     delivery: deliveryFunnel({
-      poss, parts, pledges: await list<Pledge>(env.DB, 'pledge'),
-      advances: await list<Advance>(env.DB, 'advance'),
-      disruptions: await list<Disruption>(env.DB, 'disruption'),
-      nodes, checks, attestations: await list<Attestation>(env.DB, 'attestation'),
+      poss, parts, pledges, advances, disruptions,
+      nodes, checks, attestations: metricAtts,
     }, now),
     // Participatory knowledge — Vervaeke's fourth kind, derived from the
     // ledger: role-scoped enactments (declared/joined/council/test-ran/
@@ -674,10 +678,12 @@ export async function loadEvidence(env: Env) {
     loadSources(env),
   ]);
   const ids = [...new Set(checks.map((c) => c.nodeId).filter((x): x is string => !!x))];
-  const chunks: PlanNode[][] = [];
-  for (let i = 0; i < ids.length; i += 90)
-    chunks.push(await listWhere<PlanNode>(env.DB, 'plannode',
-      `id IN (${ids.slice(i, i + 90).map(() => '?').join(',')})`, ...ids.slice(i, i + 90)));
+  const reads = [];
+  for (let i = 0; i < ids.length; i += 90) {
+    const slice = ids.slice(i, i + 90);
+    reads.push({ kind: 'plannode', where: `id IN (${slice.map(() => '?').join(',')})`, binds: slice });
+  }
+  const chunks = reads.length ? await listWhereBatch<PlanNode>(env.DB, reads) : [];
   return { checks, nodes: chunks.flat(), sources };
 }
 

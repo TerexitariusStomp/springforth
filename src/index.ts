@@ -119,7 +119,7 @@ import MiniSearch from 'minisearch';
 import Graph from 'graphology';
 import forceAtlas2 from 'graphology-layout-forceatlas2';
 import type { NetworkGraph, NetVertex, NetEdge } from './portal/index';
-import { get, list, listWhere, listPacked, put, putPackedPage, putMany, putManyIfChanged, putIfAbsent, del, ledgerAppend, ledgerAppendWith, ledgerEvents, ledgerHeadAt, ledgerEventAt, ledgerTail, ledgerVerify, ledgerVerifyIncremental, ledgerVerifyPrefix } from './store.js';
+import { get, list, listWhere, listWhereBatch, listPacked, put, putPackedPage, putMany, putManyIfChanged, putIfAbsent, del, ledgerAppend, ledgerAppendWith, ledgerEvents, ledgerHeadAt, ledgerEventAt, ledgerTail, ledgerVerify, ledgerVerifyIncremental, ledgerVerifyPrefix } from './store.js';
 import { OPS_EXPORT_SPEC, OTS_CALENDARS, exportVerifyJwk, getOpsExport, listOpsExportDays, refreshOpsExport } from './opsexport.js';
 import { otsSubmitDigest } from './ots.js';
 import { maybeAnchorLedgerHead, upgradePendingAnchors, type AnchorRow } from './anchors.js';
@@ -1442,19 +1442,27 @@ export default {
             });
           }
           case 'impact': {
-            const [metrics, evidence, ledger, datasets, claims, attestations, poss,
-              forecastQuestions, forecastScore, comparisonSets, vectorScores]
+            const [metrics, evidence, ledger, datasets, evaluationRows]
               = await Promise.all([
                 loadMetrics(env), loadEvidence(env), loadLedgerSummary(env),
                 loadDatasets(env),
-                list<ImpactClaim>(env.DB, 'claim'),
-                list<Attestation>(env.DB, 'attestation'),
-                list<Possibility>(env.DB, 'possibility'),
-                list<ForecastQuestion>(env.DB, 'forecast-question'),
-                get<ForecastScore>(env.DB, 'forecast-score', 'latest'),
-                list<ComparisonSet>(env.DB, 'comparison-set'),
-                list<VectorScore>(env.DB, 'vector-score'),
+                // Independent entity scans go through one D1 batch: with the
+                // cross-account proxy every separate prepare is another edge
+                // subrequest, and these v1.8 proof reads are what pushed this
+                // hub over the free-plan ceiling.
+                listWhereBatch(env.DB, [
+                  { kind: 'claim' }, { kind: 'attestation' }, { kind: 'possibility' },
+                  { kind: 'forecast-question' },
+                  { kind: 'forecast-score', where: 'id=?', binds: ['latest'] },
+                  { kind: 'comparison-set' }, { kind: 'vector-score' },
+                ]),
               ]);
+            const [claims, attestations, poss, forecastQuestions, scoreRows,
+              comparisonSets, vectorScores] = evaluationRows as [
+              ImpactClaim[], Attestation[], Possibility[], ForecastQuestion[],
+              ForecastScore[], ComparisonSet[], VectorScore[],
+            ];
+            const forecastScore = scoreRows[0] ?? null;
             return page(req, renderImpactPage, {
               lang, metrics,
               checks: evidence.checks, nodes: evidence.nodes,

@@ -12,10 +12,11 @@ Verify the file, don't trust the feed.
 | `GET /export/ops/<YYYY-MM-DD>.ndjson` | last build of that UTC day |
 | `POST /export/ops/rebuild` | admin: force rebuild (pre-D0 sample run) |
 
-Freshness: the snapshot rebuilds only when the ledger head moves —
-hourly cron plus a staleness check on each `ops.ndjson` request, so a
-polled file is at most one event old. Dated files are the last build
-of their UTC day.
+Freshness: the snapshot rebuilds when the ledger head moves or when the
+deployed export revision/build changes — hourly cron plus a staleness
+check on each `ops.ndjson` request, so a polled file is at most one
+event old and schema deploys do not leave a stale-revision file behind.
+Dated files are the last build of their UTC day.
 
 ## File format
 

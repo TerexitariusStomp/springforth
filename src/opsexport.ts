@@ -1002,6 +1002,8 @@ export interface OpsExportSnapshot {
   cut: { seq: number; ledger_head: string };
   counts: Record<string, number>; records: number;
   file_sha256: string; body: string;
+  revision?: string;              // additive export schema level
+  build?: string;                 // deployed revision that materialized the file
 }
 
 interface EnvLike {
@@ -1222,7 +1224,9 @@ export async function refreshOpsExport(
   const latest = await get<OpsExportSnapshot>(env.DB, OPS_EXPORT_KIND, 'latest');
   if (!opts.force && latest && headNow
     && latest.cut.seq === headNow.seq
-    && latest.cut.ledger_head === headNow.hash) {
+    && latest.cut.ledger_head === headNow.hash
+    && latest.revision === OPS_EXPORT_REVISION
+    && (latest.build ?? '') === (env.BUILD_ID ?? '')) {
     await ensureDatedSnapshot(env, latest);
     // Anchoring retries live here too: a file whose submissions all
     // failed leaves no marker, and the day-file-exists early return used
@@ -1283,6 +1287,8 @@ export async function refreshOpsExport(
     counts: signed.counts as Record<string, number>,
     records: signed.records as number,
     file_sha256: signed.file_sha256 as string, body: signedBody,
+    revision: OPS_EXPORT_REVISION,
+    ...(env.BUILD_ID ? { build: env.BUILD_ID } : {}),
   };
   await put(env.DB, OPS_EXPORT_KIND, 'latest', snap);
   // Dated file = last build of that UTC day; overwritten same-day is

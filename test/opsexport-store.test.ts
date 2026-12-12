@@ -5,7 +5,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { refreshOpsExport } from '../src/opsexport.ts';
+import { OPS_EXPORT_REVISION, refreshOpsExport } from '../src/opsexport.ts';
 import { ledgerAppend, ledgerHeadAt, ledgerVerifyPrefix } from '../src/store.ts';
 import type { D1Database } from '@cloudflare/workers-types';
 
@@ -80,6 +80,7 @@ async function latestSnap(db: D1Database, head: { seq: number; hash: string }) {
     cut: { seq: head.seq, ledger_head: head.hash },
     counts: {}, records: 0,
     file_sha256: 'f'.repeat(64), body: '{}\n',
+    revision: OPS_EXPORT_REVISION, build: 'test',
   };
 }
 
@@ -238,6 +239,24 @@ describe('export anchoring boundary (DizAstraDex 2026-11)', () => {
         : new Response('x', { status: 404 }));
     await refreshOpsExport(env(db));
     expect(await anchorRows(db)).toHaveLength(2);
+  });
+});
+
+describe('export schema deployment refresh', () => {
+  it('rebuilds an unchanged ledger cut when the export build changes', async () => {
+    const db = makeDb();
+    await seedHead(db);
+    const first = await refreshOpsExport({ DB: db, BUILD_ID: 'build-one' });
+    expect(first.revision).toBe(OPS_EXPORT_REVISION);
+    expect(first.build).toBe('build-one');
+
+    const second = await refreshOpsExport({ DB: db, BUILD_ID: 'build-two' });
+    expect(second.revision).toBe(OPS_EXPORT_REVISION);
+    expect(second.build).toBe('build-two');
+
+    const third = await refreshOpsExport({ DB: db, BUILD_ID: 'build-two' });
+    expect(third.build).toBe('build-two');
+    expect(third.generatedAt).toBe(second.generatedAt);
   });
 });
 

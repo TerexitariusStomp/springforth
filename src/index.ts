@@ -1125,24 +1125,32 @@ export default {
     let epoch = '0';
     let res: Response | undefined;
     let entry = key ? anonGetCache.get(key) : undefined;
+    let stale: PageEntry | undefined;
     if (entry && Date.now() - entry.at < ANON_GET_TTL) {
       res = new Response(entry.body, { status: entry.status, headers: entry.headers });
-    } else if (key && env.PAGES) {
-      // R2 layer — epoch-scoped key so a write anywhere invalidates
-      // globally (epoch object is bumped on every non-GET below).
-      epoch = (await env.PAGES.get(PAGE_EPOCH_KEY).then((o) => o?.text()).catch(() => undefined)) ?? '0';
-      const hit = await env.PAGES.get(pageKey(key, epoch))
-        .then(r2Entry).catch(() => undefined);
-      if (hit && Date.now() - hit.at < PAGES_TTL) {
-        entry = hit;
-        anonGetCache.set(key, hit);
-        res = new Response(hit.body, { status: hit.status, headers: hit.headers });
+    } else {
+      stale = entry;
+      if (key && env.PAGES) {
+        // R2 layer — epoch-scoped key so a write anywhere invalidates
+        // globally (epoch object is bumped on every non-GET below).
+        epoch = (await env.PAGES.get(PAGE_EPOCH_KEY).then((o) => o?.text()).catch(() => undefined)) ?? '0';
+        const hit = await env.PAGES.get(pageKey(key, epoch))
+          .then(r2Entry).catch(() => undefined);
+        if (hit && Date.now() - hit.at < PAGES_TTL) {
+          entry = hit;
+          anonGetCache.set(key, hit);
+          res = new Response(hit.body, { status: hit.status, headers: hit.headers });
+        } else if (hit) stale = hit;
       }
     }
     if (!res) {
       res = await this.handle(req, env, ctx).catch((e) =>
         json({ error: 'internal', detail: String(e) }, 500));
-      if (key && res.ok && TEXTUAL.test(res.headers.get('content-type') ?? '')) {
+      if (res.status >= 500 && stale && TEXTUAL.test(stale.headers.find(([k]) => k === 'content-type')?.[1] ?? '')) {
+        const headers = new Headers(stale.headers);
+        headers.set('x-sf-stale', '1');
+        res = new Response(stale.body, { status: stale.status, headers });
+      } else if (key && res.ok && TEXTUAL.test(res.headers.get('content-type') ?? '')) {
         const copy = res.clone();
         const e: PageEntry = { at: Date.now(), status: copy.status,
           headers: [...copy.headers].filter(([k]) => k !== 'set-cookie') as [string, string][],

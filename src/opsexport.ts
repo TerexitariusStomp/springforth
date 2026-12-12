@@ -9,6 +9,9 @@ import {
   Participation, Pass, Pledge, PoolExchange, Possibility, Question,
   Readout, RecurringSupport, Referral, RoundApplication, TestCard, TrustEpoch,
   Voucher, VoucherHolding, VoucherRedemption, YieldStream,
+  AllocationSnapshot, Comparison, ComparisonResult, ComparisonSet,
+  Forecast, ForecastFreeze, ForecastQuestion, ForecastScore, VectorScore,
+  type EligibilityPolicy,
 } from './entities.ts';
 import type { PlanNode } from './graph.ts';
 import { endowmentAccrual } from './gate.ts';
@@ -33,7 +36,7 @@ export const OTS_CALENDARS = [
 ];
 // Additive schema level — record types added post-v1 bump the revision,
 // not the spec: v1 consumers keep parsing. History in docs/OPS-EXPORT.md.
-export const OPS_EXPORT_REVISION = 'v1.7';
+export const OPS_EXPORT_REVISION = 'v1.8';
 export const OPS_EXPORT_KIND = 'ops-export';
 
 const digest = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
@@ -106,6 +109,15 @@ export interface OpsExportInput {
   passes?: Pass[];
   advances?: Advance[];
   disruptions?: Disruption[];
+  allocationSnapshots?: AllocationSnapshot[];
+  forecastQuestions?: ForecastQuestion[];
+  forecasts?: Forecast[];
+  forecastFreezes?: ForecastFreeze[];
+  forecastScores?: ForecastScore[];
+  comparisonSets?: ComparisonSet[];
+  comparisons?: Comparison[];
+  comparisonResults?: ComparisonResult[];
+  vectorScores?: VectorScore[];
   head: { seq: number; hash: string };
   generatedAt: string;
   salt?: string;
@@ -139,6 +151,12 @@ export function buildOpsExport(i: OpsExportInput): {
 } {
   const salt = i.salt ?? OPS_EXPORT_SPEC;
   const ps = (a: string) => pseudonym(a, salt);
+  // Eligibility policy membership is actor identity data, so member lists
+  // pseudonymize exactly like juror/predictor fields. That preserves the
+  // offline replay join while keeping the export's privacy projection.
+  const projectPolicy = (policy: EligibilityPolicy | null | undefined) => policy
+    ? { ...policy, members: (policy.members ?? []).map(ps) }
+    : null;
   const nodesByPoss = new Map<string, PlanNode[]>();
   for (const n of i.linkedNodes) {
     if (!n.possibilityId) continue;
@@ -662,6 +680,133 @@ export function buildOpsExport(i: OpsExportInput): {
     });
   }
 
+  // Allocation snapshots — hash-bearing recompute journals only. The
+  // input/output packages stay fetchable from the live verification
+  // endpoints; export rows prove which exact hashes belonged to the cut.
+  for (const a of [...(i.allocationSnapshots ?? [])].sort((x, y) => x.createdAt.localeCompare(y.createdAt))) {
+    lines.push({
+      type: 'allocation_snapshot', id: oid(a.id, salt), subjectKind: a.subjectKind,
+      subjectId: a.subjectId, mechanism: a.mechanism,
+      cut: { seq: a.cut.seq, ledger_head: a.cut.ledgerHead },
+      inputHash: a.inputHash, paramsHash: a.paramsHash, outputHash: a.outputHash,
+      sensitivityHash: a.sensitivityHash ?? null,
+      counterfactualsHash: a.counterfactualsHash ?? null,
+      evaluator: a.evaluator ?? null, at: a.createdAt,
+    });
+  }
+
+  // Forecast calibration — predictors pseudonymized; external timestamps
+  // remain labeled external claims. Scores are evaluator output hashes,
+  // not duplicated numerical implementations.
+  for (const q of [...(i.forecastQuestions ?? [])].sort((x, y) => x.createdAt.localeCompare(y.createdAt))) {
+    lines.push({
+      type: 'forecast_question', id: oid(q.id, salt), possibilityId: q.possibilityId,
+      policyId: q.policyId, cutoff: q.cutoff, minAttesters: q.minAttesters,
+      disputeGraceHours: q.disputeGraceHours, predictorPolicy: projectPolicy(q.predictorPolicy), state: q.state,
+      resolution: q.resolution
+        ? { outcome: q.resolution.outcome, resolvedAt: q.resolution.resolvedAt, basisHash: q.resolution.basisHash }
+        : null,
+      statementHash: digest(q.resolutionStatement), at: q.createdAt,
+    });
+  }
+  for (const f of [...(i.forecasts ?? [])].sort((x, y) => x.filedAt.localeCompare(y.filedAt))) {
+    lines.push({
+      type: 'forecast', id: oid(f.id, salt), questionId: oid(f.questionId, salt),
+      possibilityId: f.possibilityId, surface: f.surface, source: f.source || null,
+      venue: f.venue ?? null, predictor: ps(f.predictor), probability: f.probability,
+      filedAt: f.filedAt, externalAt: f.externalAt ?? null,
+      externalTimestampStatus: f.externalAt ? 'external-claim' : null,
+      evidenceRefHash: f.evidenceRef ? digest(f.evidenceRef) : null,
+      modelVersion: f.modelVersion ?? null,
+      liquidity: f.liquidity ?? null, volume: f.volume ?? null,
+      uniqueTraders: f.uniqueTraders ?? null, spread: f.spread ?? null, depth: f.depth ?? null,
+      at: f.filedAt,
+    });
+  }
+  for (const f of [...(i.forecastFreezes ?? [])].sort((x, y) => x.frozenAt.localeCompare(y.frozenAt))) {
+    lines.push({
+      type: 'forecast_freeze', id: oid(f.id, salt), questionId: oid(f.questionId, salt),
+      forecastId: oid(f.forecastId, salt), possibilityId: f.possibilityId,
+      surface: f.surface, source: f.source || null, predictor: ps(f.predictor),
+      probability: f.probability, filedAt: f.filedAt, quorumAt: f.quorumAt, at: f.frozenAt,
+    });
+  }
+  for (const f of [...(i.forecastScores ?? [])].sort((x, y) => x.computedAt.localeCompare(y.computedAt))) {
+    // Evaluator output names predictors and forecast ids, both of which can
+    // embed handles. Export the same numerical object projected through the
+    // export pseudonym/id namespaces; raw input/output hashes still bind the
+    // canonical private artifact, while the verifier can recompute this
+    // projection from the published forecast/question rows.
+    const projected = JSON.parse(JSON.stringify(f.result)) as {
+      scores?: { predictor?: string; forecastId?: string; questionId?: string }[];
+      questions?: { questionId?: string }[];
+    };
+    for (const row of projected.scores ?? []) {
+      if (row.predictor) row.predictor = ps(row.predictor);
+      if (row.forecastId) row.forecastId = oid(row.forecastId, salt);
+      if (row.questionId) row.questionId = oid(row.questionId, salt);
+    }
+    // Per-question aggregate rows carry the same raw question ids as score
+    // rows; leaving them unprojected both broke offline replay and leaked the
+    // id-shaped join material the export otherwise pseudonymizes.
+    for (const row of projected.questions ?? []) {
+      if (row.questionId) row.questionId = oid(row.questionId, salt);
+    }
+    lines.push({
+      type: 'forecast_score', id: oid(f.id, salt), inputHash: f.inputHash,
+      outputHash: f.outputHash, result: projected, projection: 'pseudonymized-evaluator-output',
+      at: f.computedAt,
+    });
+  }
+
+  // Comparative evaluation — registries and judgments export with hashes
+  // for free text; jurors pseudonymize. Result rows carry exact output
+  // hashes and tier/objective diagnostics, not a second implementation.
+  for (const c of [...(i.comparisonSets ?? [])].sort((x, y) => x.createdAt.localeCompare(y.createdAt))) {
+    lines.push({
+      type: 'comparison_set', id: oid(c.id, salt), titleHash: digest(c.title),
+      purposeHash: c.purpose ? digest(c.purpose) : null,
+      state: c.state, subjectCount: c.subjects.length,
+      subjects: c.subjects.map((s) => ({ key: s.key, kind: s.kind, canonicalUri: s.canonicalUri ?? null, aliases: s.aliases })),
+      registryFrozenAt: c.registryFrozenAt ?? null,
+      roundId: c.roundId ?? null, possibilityId: c.possibilityId ?? null,
+      algorithm: c.algorithm, jurorPolicy: projectPolicy(c.jurorPolicy),
+      resultInputHash: c.resultInputHash ?? null,
+      resultOutputHash: c.resultOutputHash ?? null, at: c.createdAt,
+    });
+  }
+  for (const c of [...(i.comparisons ?? [])].sort(byAt)) {
+    lines.push({
+      type: 'comparison', id: oid(c.id, salt), setId: oid(c.setId, salt),
+      juror: ps(c.juror), a: c.a, b: c.b, winner: c.winner ?? null,
+      magnitude: c.magnitude, rationaleHash: c.rationale ? digest(c.rationale) : null,
+      noteHash: c.note ? digest(c.note) : null, at: c.at,
+    });
+  }
+  for (const c of [...(i.comparisonResults ?? [])].sort((x, y) => x.computedAt.localeCompare(y.computedAt))) {
+    const primary = (c.result.primary ?? {}) as { diagnostics?: unknown; objective?: unknown; tiers?: unknown[] };
+    lines.push({
+      type: 'comparison_result', id: oid(c.id, salt), setId: oid(c.setId, salt),
+      inputHash: c.inputHash, outputHash: c.outputHash,
+      tierCount: Array.isArray(primary.tiers) ? primary.tiers.length : null,
+      tiers: Array.isArray(primary.tiers) ? primary.tiers : [],
+      diagnostics: primary.diagnostics ?? null, objective: primary.objective ?? null,
+      at: c.computedAt,
+    });
+  }
+  for (const v of [...(i.vectorScores ?? [])].sort(byAt)) {
+    lines.push({
+      type: 'vector_score', id: oid(v.id, salt), setId: oid(v.setId, salt),
+      label: v.label, mechanism: v.mechanism || null,
+      submitter: v.submitter ? ps(v.submitter) : null,
+      vector: v.vector,
+      vectorHash: v.vectorHash, inputHash: v.inputHash, outputHash: v.outputHash,
+      directionalAgreement: (v.result as { directionalAgreement?: unknown }).directionalAgreement ?? null,
+      inversions: (v.result as { inversions?: unknown }).inversions ?? null,
+      at: v.at,
+    });
+  }
+
   // pass summaries — per-card AGGREGATE counts only. Passes are
   // demand-shape data, never identity: the viewer-scoped privacy
   // invariant holds in the export (no actor field exists here).
@@ -794,8 +939,8 @@ export function buildOpsExport(i: OpsExportInput): {
 // EXPORT_SIGNING_JWK is a full JWK (has 'd'); the public half serves
 // /.well-known/springforth-keys.json. Absent key → signature: null,
 // exported honestly rather than omitted.
-async function signManifest(
-  env: EnvLike, manifest: Record<string, unknown>,
+export async function signManifest(
+  env: Pick<EnvLike, 'EXPORT_SIGNING_JWK'>, manifest: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const jwkJson = (env as { EXPORT_SIGNING_JWK?: string }).EXPORT_SIGNING_JWK;
   if (!jwkJson) return { ...manifest, signature: null, keyId: null };
@@ -936,6 +1081,15 @@ const ENTITY_READS: [kind: string, where?: string][] = [
   ['disruption'],
   // Intake lane — rejected applications are denominator data too.
   ['round-application'],
+  ['allocation-snapshot'],
+  ['forecast-question'],
+  ['forecast'],
+  ['forecast-freeze'],
+  ['forecast-score'],
+  ['comparison-set'],
+  ['comparison'],
+  ['comparison-result'],
+  ['vector-score'],
 ];
 
 // One atomic read transaction: head + every entity table in a single
@@ -1090,6 +1244,8 @@ export async function refreshOpsExport(
     outcomes, exposures, interventions, exits, accessExclusions, amendments,
     referrals, interests, questions, decisions, passes,
     advances, disruptions, applications,
+    allocationSnapshots, forecastQuestions, forecasts, forecastFreezes, forecastScores,
+    comparisonSets, comparisons, comparisonResults, vectorScores,
   ] = rows as [
     Possibility[], Participation[], PlanNode[], Appreciation[], Attestation[],
     OracleCheck[], ForumPost[], ImpactClaim[], Pledge[], Donation[],
@@ -1101,6 +1257,8 @@ export async function refreshOpsExport(
     OutcomeReport[], Exposure[], Intervention[], Exit[], AccessExclusion[],
     Amendment[], Referral[], Interest[], Question[], CouncilDecision[], Pass[],
     Advance[], Disruption[], RoundApplication[],
+    AllocationSnapshot[], ForecastQuestion[], Forecast[], ForecastFreeze[], ForecastScore[],
+    ComparisonSet[], Comparison[], ComparisonResult[], VectorScore[],
   ];
 
   const { payload, manifest } = buildOpsExport({
@@ -1111,6 +1269,8 @@ export async function refreshOpsExport(
     outcomes, exposures, interventions, exits, accessExclusions, amendments,
     referrals, interests, questions, decisions, passes,
     advances, disruptions, applications,
+    allocationSnapshots, forecastQuestions, forecasts, forecastFreezes, forecastScores,
+    comparisonSets, comparisons, comparisonResults, vectorScores,
     head: { seq, hash: headHash }, generatedAt,
     salt: await exportSalt(env),
     build: env.BUILD_ID,

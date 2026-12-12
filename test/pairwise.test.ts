@@ -76,6 +76,21 @@ describe('pairwise coordination-subsidy QF', () => {
       .toBeCloseTo(flat.find((r) => r.needNodeId === 'n2')!.weight, 6);
   });
 
+  it('legacy pairwise is insensitive to coordinated-contribution magnitude', () => {
+    const low = [
+      d('n1', 'x', 1), d('n1', 'y', 1),
+      d('n2', 'x', 1), d('n2', 'y', 1),
+    ];
+    const high = low.map((row) => row.needNodeId === 'n2' ? { ...row, amount: 10_000 } : row);
+    const lowWeight = pairwiseAllocate(round, low, [], { now: NOW }).find((r) => r.needNodeId === 'n1')!.weight;
+    const highWeight = pairwiseAllocate(round, high, [], { now: NOW }).find((r) => r.needNodeId === 'n1')!.weight;
+    // This is why legacy pairwise is not the literature's magnitude-bounded
+    // pairwise mechanism: multiplying coordinated mass by 10,000x leaves the
+    // target-neighborhood subsidy unchanged. pairwise2's magnitude-aware
+    // behavior is tested in the evaluator fixtures.
+    expect(highWeight).toBeCloseTo(lowWeight, 8);
+  });
+
   it('empty round distributes nothing', () => {
     const rows = pairwiseAllocate(round, [], [], { now: NOW });
     expect(rows.every((r) => r.match === 0)).toBe(true);

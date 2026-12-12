@@ -54,6 +54,21 @@ this repository derives from privately shared material.
 | EAS schema payloads | `attest` | attest.sh schema registry format |
 | ICS calendar | `edge` `/possibilities/:id/ics` | RFC 5545 |
 
+
+## Scientific evaluation layer
+
+| Mechanism | Where | Public source |
+|---|---|---|
+| RFC 8785 canonical serialization | `src/canon.ts`, `evaluator/springforth_eval/canonical.py` | Erdtman canonicalize (Apache-2.0), Trail of Bits rfc8785.py (Apache-2.0), RFC 8785 |
+| Partial rankings under sparse/noisy comparisons | `evaluator/springforth_eval/comparison.py`, vendored `partial-rankings` | Morel-Balbi & Kirkley partial-ranking framework; `seb310/partial-rankings` (GPL-3.0, pinned+vendored) |
+| No inferred juror reliability weights | comparison diagnostics policy | Dreher, Vouga & Fussell, KDD 2024 warning on weighted Bradley–Terry judge weights |
+| Robust magnitude/log-ratio vector | `evaluator/springforth_eval/comparison.py` | statsmodels robust regression (BSD-3-Clause); ratio-scale use is explicitly assumption-labeled |
+| Magnitude-aware pairwise subsidies (`pairwise2`) | `evaluator/springforth_eval/mechanisms.py`, vendored `qf-variants` | Buterin pairwise coordination-subsidy line of work; `Jmiller4/qf-variants` (GPL-3.0, pinned+vendored) |
+| CO-QF comparator | vendored `qf-variants` CO-QF Algorithm 2 patch | Miller, Weyl & Kanich, EAAMO 2025 CO-QF paper; small upstreamable implementation patch because no exact generic implementation was found |
+| Brier/log forecast scoring | `evaluator/springforth_eval/forecasting.py` | proper-scoring-rule literature; `frazane/scoringrules` (Apache-2.0) reference implementation |
+| Brier skill / sampling uncertainty / paired comparisons | `evaluator/springforth_eval/forecasting.py` | standard forecast-verification practice; independence caveats and small-n suppression are explicit |
+| Attested-completion resolution | `src/forecast.ts` | outcome-based financing verification practice; verification is occurrence resolution, not causal attribution |
+
 ## What is *not* here, by design
 
 - No pooled-capital vehicles: donations and pledges are **records of

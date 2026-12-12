@@ -19,6 +19,7 @@ export function meta() {
 }
 
 const MONEY = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
+const NUM3 = new Intl.NumberFormat("en-US", { maximumFractionDigits: 3 });
 
 const RESULT_KEYS = [
 	["possibilities", "metric.possibilities"],
@@ -51,6 +52,16 @@ export default function Impact({ loaderData }: Route.ComponentProps) {
 
 	const possById = new Map(o.possibilities.map((p) => [p.id, p]));
 	const lines = tickerLinesLocal(o.events, possById, 10, t);
+	const ev = o.evaluation;
+	type SurfaceSummary = {
+		surface: string; n: number; meanBrier?: number | null; meanLogScore?: number | null;
+		brierSkillScore?: number | null; standardError?: number | null;
+		thinCount?: number; missingDepthMetadataCount?: number; calibrationClaim?: string;
+	};
+	const surfaces = ((ev?.score?.result.surfaces ?? []) as SurfaceSummary[])
+		.slice().sort((a, b) => (a.meanBrier ?? 99) - (b.meanBrier ?? 99));
+	const best = surfaces.find((s) => typeof s.meanBrier === "number");
+	const hasEvaluation = !!ev && (ev.questions > 0 || ev.comparisonSets > 0 || ev.vectorScores > 0 || !!ev.score);
 
 	return (
 		<div className="min-h-screen bg-cream">
@@ -58,7 +69,7 @@ export default function Impact({ loaderData }: Route.ComponentProps) {
 			<main id="main">
 				<HubHead kicker={t("hub.impact.kicker")} title={t("hub.impact.h1")} em={t("hub.impact.h1.em")} lede={t("hub.impact.lede")} />
 				<div className="mx-auto max-w-7xl px-5 pb-16 lg:px-10">
-					<HubNav items={["results", "ecocycle", "value", "claims", "evidence", "proof", "data"].map((id) => ({
+					<HubNav items={["results", "ecocycle", "value", "claims", "evidence", "proof", "calibration", "data"].map((id) => ({
 						href: `#${id}`, label: t(`hub.impact.${id}.t`),
 					}))} />
 
@@ -249,6 +260,68 @@ export default function Impact({ loaderData }: Route.ComponentProps) {
 							· <Link to="/ledger/verify" className="font-semibold text-info underline">{t("hub.impact.proof.verify")} →</Link>
 						</p>
 						<HowNote noteKey="how.impact.ledger" anchor="s6" />
+					</HubSection>
+
+					<HubSection id="calibration" kicker={t("hub.impact.calibration.k")} title={t("hub.impact.calibration.t")} count={ev?.resolvedQuestions ?? 0} lede={t("hub.impact.calibration.lede")}>
+						{!hasEvaluation ? (
+							<p className={emptyCls}>{t("hub.impact.calibration.none")}</p>
+						) : (
+							<>
+								<StatGrid items={[
+									{ v: String(ev?.resolvedQuestions ?? 0), l: t("hub.impact.calibration.resolved") },
+									{ v: `${ev?.computedComparisons ?? 0}/${ev?.comparisonSets ?? 0}`, l: t("hub.impact.calibration.comparisons") },
+									{ v: String(ev?.vectorScores ?? 0), l: t("hub.impact.calibration.vectorScores") },
+									{ v: best?.meanBrier != null ? NUM3.format(best.meanBrier) : "—", l: t("hub.impact.calibration.bestBrier") },
+								]} />
+								{!ev?.score && (
+									<p className="mt-4"><Badge variant="gold">{t("hub.impact.calibration.scoreUnavailable")}</Badge></p>
+								)}
+								{surfaces.length > 0 && (
+									<>
+										<h3 className="mt-6 font-display text-xl">{t("hub.impact.calibration.bySurface")}</h3>
+										<div tabIndex={0} role="region" aria-label={`${t("hub.impact.calibration.bySurface")} — ${t("a11y.tableScroll")}`} className="mt-2 overflow-x-auto">
+											<table className={tableCls}>
+												<thead><tr>
+													<th className={thCls}>{t("hub.impact.calibration.surface")}</th><th className={thCls}>n</th>
+													<th className={thCls}>Brier</th><th className={thCls}>log</th>
+													<th className={thCls}>{t("hub.impact.calibration.skill")}</th><th className={thCls}>SE</th>
+													<th className={thCls}>{t("col.status")}</th><th className={thCls}>{t("hub.impact.calibration.depth")}</th>
+												</tr></thead>
+												<tbody>
+													{surfaces.map((s) => (
+														<tr key={s.surface}>
+															<td className={tdCls}><strong>{s.surface}</strong></td>
+															<td className={tdCls}>{s.n}</td>
+															<td className={tdCls}>{s.meanBrier != null ? NUM3.format(s.meanBrier) : "—"}</td>
+															<td className={tdCls}>{s.meanLogScore != null ? NUM3.format(s.meanLogScore) : "—"}</td>
+															<td className={tdCls}>{s.brierSkillScore != null ? NUM3.format(s.brierSkillScore) : "—"}</td>
+															<td className={tdCls}>{s.standardError != null ? `±${NUM3.format(s.standardError)}` : "—"}</td>
+															<td className={tdCls}>
+																<Badge variant={s.calibrationClaim === "suppressed-small-n" ? "gold" : "lime"}>
+																	{t(s.calibrationClaim === "suppressed-small-n" ? "hub.impact.calibration.smallN" : "hub.impact.calibration.eligible")}
+																</Badge>
+															</td>
+															<td className={`${tdCls} text-xs text-muted`}>
+																{s.thinCount ?? 0} {t("hub.impact.calibration.thin")} · {s.missingDepthMetadataCount ?? 0} {t("hub.impact.calibration.missingDepth")}
+															</td>
+														</tr>
+													))}
+												</tbody>
+											</table>
+										</div>
+									</>
+								)}
+								<p className="mt-4 max-w-3xl text-sm text-muted">{t("hub.impact.calibration.interpretation")}</p>
+								<p className="mt-3 text-sm">
+									<a href="/forecast/questions" className="font-semibold text-info underline">{t("hub.impact.calibration.questionsLink")}</a> ·{" "}
+									<a href="/forecast/scores" className="font-semibold text-info underline">{t("hub.impact.calibration.scoresLink")}</a> ·{" "}
+									<a href="/comparisons" className="font-semibold text-info underline">{t("hub.impact.calibration.comparisonsLink")}</a>
+								</p>
+								{!!ev?.invalidQuestions && (
+									<p className="mt-2 text-xs text-muted">{ev.invalidQuestions} {t("hub.impact.calibration.invalid")}</p>
+								)}
+							</>
+						)}
 					</HubSection>
 
 					<HubSection id="data" kicker={t("hub.impact.data.k")} title={t("hub.impact.data.t")} count={o.releases.length} lede={t("hub.impact.data.lede")}>

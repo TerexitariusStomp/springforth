@@ -64,3 +64,65 @@ new configuration on its own record.
 
 It cannot claim: platform-caused outcomes, offline coordination
 completeness, attestation truth, or portability to other cohorts.
+
+## Allocation, comparison, and forecast evaluation limits
+
+These boundaries apply to the v1.8 scientific-evaluation artifacts.
+
+### Counterfactual allocation is not welfare measurement
+
+`uniform`, direct, LR, legacy pairwise, `pairwise2`, and CO-QF counterfactuals
+re-run mechanisms on the same frozen input. They answer mechanism sensitivity
+questions only. They do not measure donor welfare, recipient impact, counterfactual
+world outcomes, or which mechanism is normatively best.
+
+### Partial rankings are bounded by evidence coverage
+
+A partial-BT tier result is statistically honest about sparse/noisy comparisons,
+but it cannot create missing evidence. Zero-degree subjects, disconnected
+components, low-degree subjects, conflicts, and magnitude outliers limit what
+can be concluded. Tied tiers mean insufficient evidence for separation; they do
+not mean the subjects are truly equal.
+
+Per-juror residuals are diagnostics only. They are not reliability scores and
+must not be used as juror exclusion or downweighting weights.
+
+### Vector scores measure fidelity, not impact
+
+A vector score says how well an allocation vector agrees with frozen comparative
+judgments under documented tie/unknown handling. It does not establish welfare,
+impact, causal effectiveness, or legitimacy. Automatic baselines are included
+only when subjects map exactly to frozen allocation identifiers; absence of a
+baseline is evidence of missing linkage, not failure of a mechanism.
+
+### Forecast resolution is occurrence verification, not causal attribution
+
+A yes/no resolution under `springforth.attested-completion/v1` means the
+attestation policy supported or did not support completion by cutoff. It does
+not prove a donation, mechanism, market, or platform caused completion.
+Causal claims require a separate design with adequate identification and power.
+
+### Forecast scores are small-n fragile
+
+Brier/log scores are proper scoring rules for binary occurrence forecasts, but
+pilot-scale samples are small and repeated questions are correlated. Standard
+errors are independence-caveated approximations. Below the documented minimum
+sample size, calibration-bin or reliability-curve claims are suppressed. Thin
+market-like rows remain thin even if numerically accurate.
+
+### Sensitivity diagnostics are not accusations
+
+Donor-splitting, concentration, leave-one-out, cap-removal, and identity-
+normalization scenarios measure fragility. They do not prove collusion,
+sybil behavior, or intent. A large delta is a reason to investigate mechanism
+robustness and identity assumptions, not a verdict about an actor.
+
+### Public juror/predictor identifiers are not proof of personhood
+
+Comparative judgments and forecast rows are ledger-attributed to stable actor
+identifiers, but neither open submission nor the optional eligibility policy
+proves one-person-one-identifier. `allowlist` and `trust-epoch` policies make
+the admission boundary explicit, frozen, and replayable; they do not establish
+that admitted identifiers are unique humans. Treat counts of jurors/predictors
+as counts of eligible ledger identities, not verified unique people, unless a
+separate personhood/identity system is explicitly part of the policy.

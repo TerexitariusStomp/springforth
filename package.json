@@ -12,7 +12,7 @@
     "test": "vitest run",
     "seed": "node --experimental-strip-types scripts/seed-d1.mjs",
     "design:check": "node scripts/design-check.mjs",
-    "design:scan": "for a in landing deck console instrument reference tour-all; do node .devin/skills/ss-score/scripts/styleseed-check.mjs scan --project-root . --artifact $a --format json; done",
+    "design:scan": "for a in landing deck console instrument reference tour-all; do node .agents/skills/styleseed/workflows/ss-score/scripts/styleseed-check.mjs scan --project-root . --artifact $a --format json; done",
     "a11y:check": "node scripts/a11y-check.mjs",
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
@@ -21,7 +21,8 @@
     "web:dev": "cd web && react-router dev",
     "web:deploy": "cd web && wrangler deploy",
     "web:typecheck": "cd web && react-router typegen && tsc -b",
-    "web:preview": "cd web && react-router build && vite preview"
+    "web:preview": "cd web && react-router build && vite preview",
+    "verify:v18-fixture": "jiti scripts/verify-v18-export-fixture.ts"
   },
   "dependencies": {
     "@fontsource-variable/figtree": "5.3.0",
@@ -37,6 +38,7 @@
     "@radix-ui/react-tooltip": "1.2.8",
     "@stellar/stellar-sdk": "17.2.1",
     "@worldcoin/minikit-js": "2.0.3",
+    "canonicalize": "5.1.0",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
     "cmdk": "1.1.1",
@@ -78,6 +80,7 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "axe-core": "4.14.0",
+    "jiti": "2.7.0",
     "papaparse": "5.5.3",
     "playwright": "1.62.0",
     "tailwindcss": "4.3.3",

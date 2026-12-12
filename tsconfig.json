@@ -19,5 +19,5 @@
       "@clc/core/*": ["vendor/clc/core/*"]
     }
   },
-  "include": ["src", "test", "vendor/clc"]
+  "include": ["src", "test", "scripts/*.ts", "vendor/clc"]
 }

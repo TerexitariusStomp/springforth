@@ -93,9 +93,13 @@ signal competitors would need our whole coordination layer to replicate.
 pnpm install
 pnpm typecheck
 pnpm test
+pnpm verify:v18-fixture               # offline signed-export + evaluator recomputation proof
 pnpm dev                              # wrangler dev — local worker
 pnpm web:dev                          # React frontend dev server
 ```
+
+Evaluator service deployment/rehearsal runbook:
+[docs/EVALUATOR-DEPLOYMENT.md](docs/EVALUATOR-DEPLOYMENT.md).
 
 ## Deploy
 

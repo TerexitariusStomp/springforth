@@ -35,29 +35,213 @@
       "kind": "derived-data",
       "repo": "https://www.gov.uk/government/statistics/english-indices-of-deprivation-2025",
       "license": "OGL-3.0",
-      "note": "English Indices of Deprivation 2025, LSOA-level; vendored official CSV → JSON"
+      "note": "English Indices of Deprivation 2025, LSOA-level; vendored official CSV \u2192 JSON"
     },
     {
       "name": "styleseed-skills",
-      "path": ".devin/skills/",
+      "path": ".agents/skills/styleseed/",
       "kind": "repo",
       "repo": "bitjaru/styleseed",
-      "rev": "sha256:82a1b8071fc8fb2ab034e8b24d8e254f48eff906ab55838f6e9d8f6f748d2d2c",
-      "syncedRev": "6a310b0368a6",
+      "rev": "sha256:90d676426f895a71749a39973d7d4e841370767fbea768e0a5f189dac4c65f45",
+      "syncedRev": "2745f04c3bec",
       "license": "MIT",
       "sync": "npx skills add bitjaru/styleseed",
-      "note": "See .devin/skills/PROVENANCE.md — includes styleseed-engine, claude-design, popular-web-designs, design-md"
+      "note": "Unified StyleSeed 5.x payload installed at .agents/skills/styleseed; migration provenance in .devin/skills/PROVENANCE.md. Legacy split skills are archived, not active."
+    },
+    {
+      "name": "canonicalize",
+      "path": "src/canon.ts",
+      "kind": "npm",
+      "pkg": "canonicalize",
+      "current": "5.1.0",
+      "license": "Apache-2.0",
+      "note": "RFC 8785 JSON Canonicalization Scheme implementation used for TypeScript artifact hashes"
+    },
+    {
+      "name": "jiti",
+      "path": "scripts/verify-v18-export-fixture.ts",
+      "kind": "npm",
+      "pkg": "jiti",
+      "current": "2.7.0",
+      "license": "MIT",
+      "note": "development-only TypeScript runner for the offline v1.8 export verification fixture"
+    },
+    {
+      "name": "py-rfc8785",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "rfc8785",
+      "current": "0.1.4",
+      "license": "Apache-2.0",
+      "note": "Python RFC 8785 canonical JSON"
+    },
+    {
+      "name": "py-numpy",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "numpy",
+      "current": "2.5.5",
+      "license": "BSD-3-Clause",
+      "note": "evaluator arrays/statistics"
+    },
+    {
+      "name": "py-scipy",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "scipy",
+      "current": "1.18.1",
+      "license": "BSD-3-Clause",
+      "note": "scientific/numerical primitives"
+    },
+    {
+      "name": "py-pandas",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "pandas",
+      "current": "3.1.2",
+      "license": "BSD-3-Clause",
+      "note": "tabular inputs for vendored research code"
+    },
+    {
+      "name": "py-statsmodels",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "statsmodels",
+      "current": "0.15.0",
+      "license": "BSD-3-Clause",
+      "note": "Huber robust magnitude regression"
+    },
+    {
+      "name": "py-scoringrules",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "scoringrules",
+      "current": "0.12.0",
+      "license": "Apache-2.0",
+      "note": "proper forecast scoring primitives"
+    },
+    {
+      "name": "py-fastapi",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "fastapi",
+      "current": "0.167.0",
+      "license": "MIT",
+      "note": "evaluator service app",
+      "holdUntil": "2026-12-19T00:00:00Z",
+      "holdReason": "fastapi 0.168.0 was released 2026-12-11; keep the seven-day minimum-release-age cooldown before bumping the evaluator pin"
+    },
+    {
+      "name": "py-pydantic",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "pydantic",
+      "current": "2.14.4",
+      "license": "MIT",
+      "note": "evaluator service validation"
+    },
+    {
+      "name": "py-uvicorn",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "uvicorn",
+      "current": "0.56.0",
+      "license": "BSD-3-Clause",
+      "note": "evaluator service server"
+    },
+    {
+      "name": "py-pytest",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "pytest",
+      "current": "9.2.0",
+      "license": "MIT",
+      "note": "evaluator test runner; development-only"
+    },
+    {
+      "name": "py-ruff",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "ruff",
+      "current": "0.17.7",
+      "license": "MIT",
+      "note": "evaluator lint tool; development-only"
+    },
+    {
+      "name": "py-httpx2",
+      "path": "evaluator/pyproject.toml",
+      "kind": "pypi",
+      "pkg": "httpx2",
+      "current": "2.16.2",
+      "license": "BSD-3-Clause",
+      "note": "FastAPI/Starlette test client transport; development-only",
+      "holdUntil": "2026-12-14T00:00:00Z",
+      "holdReason": "httpx2 2.18.1 was released 2026-12-07; keep the seven-day minimum-release-age cooldown before considering a bump"
+    },
+    {
+      "name": "partial-rankings",
+      "path": "evaluator/vendor/partial_rankings/",
+      "kind": "repo",
+      "repo": "seb310/partial-rankings",
+      "rev": "ebbce35d974d2a51ce177fa595bce47dab5abc7f",
+      "syncedRev": "ebbce35d974d",
+      "license": "GPL-3.0-only",
+      "sync": "manual vendored fork; see evaluator/vendor/partial_rankings/UPSTREAM.md",
+      "note": "+sf1 deterministic serial/packaging patch series; license text vendored"
+    },
+    {
+      "name": "qf-variants",
+      "path": "evaluator/vendor/qf_variants/",
+      "kind": "repo",
+      "repo": "Jmiller4/qf-variants",
+      "rev": "0f66ea9dbf95bcbaf7176c3c20f00841f303405e",
+      "syncedRev": "0f66ea9dbf95",
+      "license": "GPL-3.0-only",
+      "sync": "manual vendored fork; see evaluator/vendor/qf_variants/UPSTREAM.md",
+      "note": "+sf2 runtime/trust-discount/CO-QF Algorithm 2/pandas compatibility patch series; license text vendored"
     }
   ],
   "probes": [
-    { "name": "silvi", "url": "https://api.silvi.earth" },
-    { "name": "giveth", "url": "https://mainnet.serve.giveth.io/graphql", "method": "POST", "body": "{\"query\":\"{__typename}\"}" },
-    { "name": "gap", "url": "https://gapapi.karmahq.xyz" },
-    { "name": "restor", "url": "https://restor.eco" },
-    { "name": "opencollective", "url": "https://api.opencollective.com/graphql/v2", "method": "POST", "body": "{\"query\":\"{__typename}\"}" },
-    { "name": "regen", "url": "https://lcd-regen.keplr.app" },
-    { "name": "bloom", "url": "https://hdkzuqwqcauhtqkrrzjx.supabase.co" },
-    { "name": "soulutions", "url": "https://soulutions.earth" },
-    { "name": "oneplanet-mcp", "url": "https://mcp.oneplanet.com/mcp", "note": "requires key; skipped without ONEPLANET_API_KEY" }
+    {
+      "name": "silvi",
+      "url": "https://api.silvi.earth"
+    },
+    {
+      "name": "giveth",
+      "url": "https://mainnet.serve.giveth.io/graphql",
+      "method": "POST",
+      "body": "{\"query\":\"{__typename}\"}"
+    },
+    {
+      "name": "gap",
+      "url": "https://gapapi.karmahq.xyz"
+    },
+    {
+      "name": "restor",
+      "url": "https://restor.eco"
+    },
+    {
+      "name": "opencollective",
+      "url": "https://api.opencollective.com/graphql/v2",
+      "method": "POST",
+      "body": "{\"query\":\"{__typename}\"}"
+    },
+    {
+      "name": "regen",
+      "url": "https://lcd-regen.keplr.app"
+    },
+    {
+      "name": "bloom",
+      "url": "https://hdkzuqwqcauhtqkrrzjx.supabase.co"
+    },
+    {
+      "name": "soulutions",
+      "url": "https://soulutions.earth"
+    },
+    {
+      "name": "oneplanet-mcp",
+      "url": "https://mcp.oneplanet.com/mcp",
+      "note": "requires key; skipped without ONEPLANET_API_KEY"
+    }
   ]
 }

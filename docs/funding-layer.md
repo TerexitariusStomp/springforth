@@ -65,8 +65,41 @@ humans — never a priced or fractional instrument.
 - No capital pools, no reserves, no yield engines.
 - No gated releases — attestation follows the work, not a schedule.
 - No ownership splits or secondary markets.
-- Forecasting is `oracle/trajectory.ts` — linear trend on readings,
-  labelled as display math.
+- Oracle trajectory lines remain least-squares display math. Forecast calibration
+  is separate occurrence-scoring infrastructure (`docs/FORECAST-CALIBRATION.md`),
+  never an allocation weight.
+
+
+## Canonical allocation snapshots and scientific comparators
+
+Round close and retro tally now freeze canonical recompute packages rather
+than leaving only a mutable live preview. The exact donation/ballot/trust/
+parameter inputs, outputs, sensitivity diagnostics, and mechanism
+counterfactuals are hash-bound and ledger-accepted atomically. See
+`docs/ALLOCATION-SNAPSHOTS.md` for the full protocol.
+
+Mechanism vocabulary:
+
+- `lr` — classic quadratic weight `(Σ√cᵢ)²` with the documented cap and
+  evidence/conviction modifiers;
+- `pairwise` / `legacy-pairwise` — Springforth's original heuristic, retained
+  for historical comparison but not represented as the literature's exact
+  magnitude-bounded pairwise subsidy rule;
+- `pairwise2` — evaluator-backed magnitude-aware pairwise coordination using
+  the pinned GPL `qf-variants` implementation, with trust-discount inputs where
+  present;
+- `coqf` — evaluator-backed CO-QF Algorithm 2 comparator, available only with
+  explicit frozen social groups; groups are never fabricated.
+
+Counterfactuals compare mechanisms on the same frozen input. They do not rank
+mechanisms by welfare or impact. Comparative evidence against partial rankings
+belongs to `docs/COMPARATIVE-EVALUATION.md`; occurrence forecasting belongs to
+`docs/FORECAST-CALIBRATION.md`.
+
+Sensitivity output is deterministic fragility diagnostics — parameter changes,
+cap removal, demo exclusion, donor identity normalization, donor/ballot
+leave-one-out, donor-splitting and concentration where the evaluator lane is
+available. These are not confidence intervals or proof of collusion.
 
 ## Routes
 
@@ -77,6 +110,8 @@ humans — never a priced or fractional instrument.
 | `POST /rounds/:id/donate` | record a donation |
 | `POST /rounds/:id/close` | allocate + close (admin) |
 | `GET /rounds/:id/export/{360giving,iati}` | public-spec exports |
+| `GET /rounds/:id/allocation*` | canonical input/output/sensitivity/counterfactual artifacts + verify |
+| `GET /retro/:id/allocation*` | canonical retro tally artifacts + verify |
 | `GET/POST /claims` | build claim from completed card / list |
 | `POST /claims/:id/attest` | attester evaluation |
 | `GET/POST /retro`, `POST /retro/:id/vote|tally` | retro rounds |

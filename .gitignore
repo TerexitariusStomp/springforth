@@ -7,3 +7,9 @@ dist/
 *.docx
 *.png
 .styleseed/evidence/
+
+# evaluator python artifacts
+evaluator/.venv/
+evaluator/.pytest_cache/
+**/__pycache__/
+*.pyc

@@ -70,8 +70,14 @@ ${rows || `<tr><td colspan="5"><em>${esc(t(lang, 'hub.fund.rounds.none'))}</em><
 ${endowCard}`, lang);
 }
 
+export interface RoundProof {
+  status: 'live-preview' | 'frozen-recomputable' | 'legacy-unfrozen';
+  advancedPending?: boolean;
+}
+
 export function renderRoundPage(
   round: FundingRound, donations: Donation[], allocation: NodeMatch[], nodes: PlanNode[],
+  proof: RoundProof = { status: 'legacy-unfrozen' },
   lang: Lang = 'en',
 ): string {
   const label = new Map(nodes.map((n) => [n.id, n.label]));
@@ -91,6 +97,24 @@ export function renderRoundPage(
 <button ${round.state === 'open' ? '' : 'disabled'}>${esc(t(lang, 'col.donate').toLowerCase())}</button></form></td></tr>`;
   }).join('\n');
   const donors = new Set(donations.map((d) => d.donor)).size;
+  const proofKey = proof.status === 'frozen-recomputable'
+    ? 'detail.round.proof.frozen'
+    : proof.status === 'live-preview'
+      ? 'detail.round.proof.live'
+      : 'detail.round.proof.legacy';
+  const proofCls = proof.status === 'frozen-recomputable' ? 'lime' : proof.status === 'live-preview' ? 'blue' : 'gold';
+  const artifactLinks = proof.status === 'frozen-recomputable' ? `
+<p class="muted"><a href="/rounds/${esc(round.id)}/allocation/inputs.json">${esc(t(lang, 'detail.round.proof.inputs'))}</a> ·
+<a href="/rounds/${esc(round.id)}/allocation/outputs.json">${esc(t(lang, 'detail.round.proof.outputs'))}</a> ·
+<a href="/rounds/${esc(round.id)}/allocation/sensitivity.json">${esc(t(lang, 'detail.round.proof.sensitivity'))}</a> ·
+<a href="/rounds/${esc(round.id)}/allocation/counterfactuals.json">${esc(t(lang, 'detail.round.proof.counterfactuals'))}</a> ·
+<a href="/rounds/${esc(round.id)}/allocation/verify">${esc(t(lang, 'detail.round.proof.verify'))}</a></p>` : '';
+  const proofHtml = `<div class="card">
+<h2>${esc(t(lang, 'detail.round.proof.title'))}</h2>
+<p><span class="badge ${proofCls}">${esc(t(lang, proofKey))}</span>${proof.advancedPending
+    ? ` <span class="badge gold">${esc(t(lang, 'detail.round.proof.pending'))}</span>` : ''}</p>
+<p class="muted">${esc(t(lang, 'detail.round.proof.body'))}</p>
+${artifactLinks}</div>`;
   return shell(round.title, `
 ${pageHeader({
     kicker: t(lang, 'detail.round.kicker'),
@@ -103,6 +127,7 @@ ${esc(t(lang, 'detail.round.state'))} <strong>${esc(t(lang, `status.${round.stat
 ${esc(t(lang, 'detail.round.mechanism'))} <strong>${round.matchingMode === 'pairwise' ? esc(t(lang, 'detail.round.pairwise')) : esc(t(lang, 'detail.round.quadratic'))}${round.conviction ? ` + ${esc(t(lang, 'detail.round.conviction'))}` : ''}</strong> ·
 ${esc(t(lang, 'detail.round.closes'))} ${esc(round.closesAt.slice(0, 10))} ·
 ${donations.length} ${esc(t(lang, 'misc.donations'))} ${esc(t(lang, 'misc.from'))} ${donors} ${esc(t(lang, 'misc.donors'))}.</p>
+${proofHtml}
 <p>${esc(t(lang, 'detail.round.matchNote'))}</p>
 <table><tr><th scope="col">${esc(t(lang, 'col.need'))}</th><th scope="col">${esc(t(lang, 'col.donors'))}</th><th scope="col">${esc(t(lang, 'col.given'))}</th><th scope="col">${esc(t(lang, 'col.match'))}</th><th scope="col">${esc(t(lang, 'col.total'))}</th><th scope="col">${esc(t(lang, 'col.donate'))}</th></tr>
 ${rows || `<tr><td colspan="6"><em>${esc(t(lang, 'detail.round.noNeeds'))}</em></td></tr>`}</table>

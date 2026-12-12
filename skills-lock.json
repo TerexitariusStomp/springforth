@@ -1,0 +1,13 @@
+{
+  "skills": {
+    "styleseed": {
+      "commit": "2745f04c3becf7dde0cd7b5f4a11ed67ae6d36d3",
+      "computedHash": "bf8d205300b8aeea5fb861242b4b4b735b2ecc2359cdfc3df4e57af8d7b672bb",
+      "installMode": "copy",
+      "skillPath": "skills/styleseed/SKILL.md",
+      "source": "bitjaru/styleseed",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

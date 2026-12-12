@@ -26,7 +26,8 @@ import {
 import { ecocycleStage, ecocycleTraps } from './data/ecocycle.ts';
 import { enactmentStats } from './data/knowledge.ts';
 import { SOURCES, evidenceBoost } from './oracle';
-import { epochEdges, latestTrustEpoch } from './trustgraph.js';
+import { latestTrustEpoch } from './trustgraph.js';
+import { frozenFundingRows } from './allocation.ts';
 import { deliveryFunnel, isDemo } from './delivery.ts';
 import { list, listWhere, ledgerEventsMentioning, ledgerTail, ledgerVerifyIncremental } from './store.js';
 import type { Env } from './index.js';
@@ -87,34 +88,7 @@ export async function fundingMaps(env: Env) {
 // discounts coordinated donor pairs via the appreciation trust graph +
 // bound-wallet clusters (Phase A moat). Conviction adds time-weight.
 export async function allocFor(env: Env, round: FundingRound, donations: Donation[]) {
-  // Evidence→allocation coupling: oracle trajectory per need becomes a
-  // 0.8–1.2 weight multiplier (Phase E). Governance can disable it.
-  const checks = await list<OracleCheck>(env.DB, 'oracle-check');
-  const govParams = await list<GovernanceParam>(env.DB, 'gov-param');
-  const evidenceOn = paramValue(govParams, 'evidence.boost') !== '0';
-  const boost = (needNodeId: string) =>
-    evidenceOn ? evidenceBoost(needNodeId, checks) : 1;
-  if (round.matchingMode !== 'pairwise' && !round.conviction)
-    return allocateMatching(round, donations, { weightMultiplier: boost });
-  const wallets = await list<ActorWallet>(env.DB, 'actor-wallet');
-  // Pinned trust epoch → discoordination over the epoch's committed
-  // edges (frozen at open), not the live graph — recomputable at close.
-  // A pin whose data row is gone is corruption, not a fallback case.
-  const edges = round.trustEpoch != null
-    ? await epochEdges(env.DB, round.trustEpoch)
-        .then((e) => e ?? Promise.reject(new Error(`pinned trust epoch ${round.trustEpoch} missing`)))
-    : trustEdges(await list<Appreciation>(env.DB, 'appreciation'));
-  const walletToActor = new Map(wallets.map((w) => [w.address.toLowerCase(), w.actor]));
-  return pairwiseAllocate(round, donations, edges, {
-    alpha: Number(paramValue(govParams, 'pairwise.alpha')) || 4,
-    beta: Number(paramValue(govParams, 'pairwise.beta')) || 2,
-    gamma: round.conviction ? Number(paramValue(govParams, 'conviction.gamma')) || 0.5 : 0,
-    weightMultiplier: boost,
-    walletFor: (donor) => {
-      const lower = donor.toLowerCase();
-      return walletToActor.get(lower) ?? donor;
-    },
-  });
+  return frozenFundingRows(env, round, donations);
 }
 
 /* ── loaders ──────────────────────────────────────────────────────── */

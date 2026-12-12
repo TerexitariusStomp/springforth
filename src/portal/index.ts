@@ -27,6 +27,7 @@ export { renderMapPage, worldMapSvg, type MapMarker, type MapPageInput } from '.
 export { LAND_RINGS } from './worldmap-data.ts';
 export { sparkline, type Reading } from './sparkline.ts';
 export { renderSearchPage, type SearchHit, type SearchPageInput } from './search.ts';
+export { renderComparisonIndex, renderComparisonPage } from './comparisons.ts';
 export { renderNetworkSvg, type NetworkGraph, type NetVertex, type NetEdge } from './network.ts';
 export { renderPlansPage, renderPlanPage, type PlansPageInput, type PlanPageInput, type PlanSummary } from './plans.ts';
 export {

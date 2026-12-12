@@ -73,3 +73,22 @@ k-anonymity is the correct layer.
 - Device-mix inference (`access_exclusion` is observer-filed only)
 - Per-actor visibility changes (no such controls exist)
 - Causal effect sizes at pilot n (see ANALYSIS-LIMITS)
+
+## Evaluation-layer metrics (v1.8)
+
+| Metric/artifact | Definition | Surface | State |
+|---|---|---|---|
+| Allocation recompute status | canonical hashes + exact simple recompute + trust pinning + ledger acceptance | `/rounds/:id/allocation/verify`, `/retro/:id/allocation/verify` | computed |
+| Sensitivity maxAbsDelta | largest match movement under a deterministic scenario | allocation sensitivity JSON | computed; diagnostic only |
+| Donor split gain | match gain when a large position is split into 5/25 identities | evaluator sensitivity when available | computed when evaluator lane present |
+| Comparison degree/components | evidence graph sparsity and connectivity | comparison result diagnostics | computed |
+| Directional conflict count | repeated pairs with opposite winners | comparison result diagnostics | computed |
+| Partial-BT tier count/boundary margins | defensible tied-tier structure | comparison result | computed when evaluator lane present |
+| Vector directional agreement/inversions | fidelity of allocation vector to comparative judgments | `vector_score` rows | computed when result exists |
+| Forecast Brier/log score | occurrence prediction error under attested-completion resolution | `/forecast/scores`, `forecast_score` export | computed when evaluator lane present |
+| Brier skill score | Brier improvement over resolved-question base-rate reference | `/forecast/scores` | computed where defined |
+| Thinness strata | forecast rows grouped by liquidity/depth metadata sufficiency | `/forecast/scores` | computed; labels only |
+| Calibration claim | eligible vs suppressed-small-n | `/forecast/scores`, `/impact` | computed; no calibration claim below minimum n |
+
+None of these are causal impact metrics. They evaluate reproducibility,
+robustness, judgment fidelity, and occurrence forecasting.

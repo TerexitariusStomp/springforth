@@ -24,6 +24,8 @@ export default [
 	route("rounds/:id/donors/:donor", "routes/donor.tsx"),
 	route("rounds/:id/admin", "routes/round-admin.tsx"),
 	route("claims/:id", "routes/claim.tsx"),
+	route("comparisons", "routes/comparisons.tsx"),
+	route("comparisons/:id", "routes/comparison.tsx"),
 	// World Mini App — proof-of-personhood actor binding.
 	route("mini", "routes/mini.tsx"),
 	// Retired slugs — single-segment redirects to hub anchors.

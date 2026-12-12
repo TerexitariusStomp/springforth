@@ -26,7 +26,7 @@ always the last line** and carries:
 {
   "type": "manifest",
   "spec": "springforth.ops-export/v1",
-  "revision": "v1.6",
+  "revision": "v1.8",
   "generatedAt": "…",
   "build": "abc1234 | null",
   "cut": { "seq": 4217, "ledger_head": "f83b…" },
@@ -80,6 +80,15 @@ Two different checks: `file_sha256` proves the file arrived intact;
 | `interest` | id, possibilityId, actor, level, source, relation, at | `interest` — warm intent |
 | `question` | id, possibilityId, actor, state, textHash, answer{actor,textHash,at}, at | `question` — intention responses |
 | `council_decision` | id, possibilityId, titleHash, mode, proposer, decider, state, outcome, rationaleHash, responses[], closesAt, at | `council-decision` — consent trail |
+| `allocation_snapshot` | id, subjectKind, subjectId, mechanism, cut{seq,ledger_head}, inputHash, paramsHash, outputHash, sensitivityHash, counterfactualsHash, evaluator, at | `allocation-snapshot` — hash-bearing recompute journal; canonical packages remain fetchable at allocation endpoints |
+| `forecast_question` | id, possibilityId, policyId, cutoff, minAttesters, disputeGraceHours, predictorPolicy, state, resolution{outcome,resolvedAt,basisHash}, statementHash, at | `forecast-question` — attested-completion question; statement text exported only as hash |
+| `forecast` | id, questionId, possibilityId, surface, source, venue, predictor, probability, filedAt, externalAt + externalTimestampStatus, evidenceRefHash, modelVersion, liquidity/volume/uniqueTraders/spread/depth, at | `forecast` — predictor pseudonymized; external timestamps labeled external claims |
+| `forecast_freeze` | id, questionId, forecastId, possibilityId, surface, source, predictor, probability, filedAt, quorumAt, at | `forecast-freeze` — immutable latest-at-quorum copy |
+| `forecast_score` | id, inputHash, outputHash, result, projection='pseudonymized-evaluator-output', at | `forecast-score` — evaluator numerical output projected into export pseudonym/id namespaces |
+| `comparison_set` | id, titleHash, purposeHash, state, subjectCount, subjects[{key,kind,canonicalUri,aliases}], registryFrozenAt, roundId, possibilityId, algorithm, jurorPolicy, resultInputHash/resultOutputHash, at | `comparison-set` — canonical registry; aliases provenance only |
+| `comparison` | id, setId, juror, a, b, winner, magnitude, rationaleHash, noteHash, at | `comparison` — pairwise judgment; juror pseudonymized and free text hashed |
+| `comparison_result` | id, setId, inputHash, outputHash, tierCount, tiers, diagnostics, objective, at | `comparison-result` — evaluator output pointers plus tier/objective diagnostics |
+| `vector_score` | id, setId, label, mechanism, submitter, vector, vectorHash, inputHash, outputHash, directionalAgreement, inversions, at | `vector-score` — mechanism-neutral fidelity-to-judgments result |
 | `pass_summary` | possibilityId, count | `pass` — per-card AGGREGATE only; no actor field exists (privacy invariant) |
 | `intervention` | id, interventionType, targetKind, targetId, channel, actor, at | `intervention` — ops/organizer actions; ADR denominator |
 | `exit` | id, actor, reasonHash, at | `exit` — churn records |
@@ -398,3 +407,53 @@ post #70) found boundary issues inside the v1.7 work:
   and `attesterModel` — both were unsigned manifest fields.
 - **Verifier.** `--day` date mismatches fail instead of warning;
   offline runs document `--keys` for local JWK Sets.
+
+## v1.8 (2026-12 evaluation layer)
+
+Scientific allocation/comparison/forecast artifacts join the same cut:
+
+- **`allocation_snapshot`** — hash-bearing journals for frozen funding and
+  retro allocations. Rows carry input/params/output/sensitivity/counterfactual
+  hashes and evaluator availability. They are pointers to canonical packages,
+  not duplicated allocation blobs.
+- **Forecast calibration records** — `forecast_question`, `forecast`,
+  `forecast_freeze`, and `forecast_score`. Predictors pseudonymize, evidence
+  references hash, external timestamps are labeled external claims, and score
+  rows carry evaluator input/output hashes plus a pseudonymized numerical
+  projection.
+- **Comparative evaluation records** — `comparison_set`, `comparison`,
+  `comparison_result`, and `vector_score`. Registries export canonical keys,
+  kinds, canonical URIs, and aliases; jurors pseudonymize; rationale/note text
+  hashes. Result rows carry exact hashes, tier counts/structures, diagnostics,
+  and objective values. Vector rows carry the vector, vector hash, directional
+  agreement, and inversion summaries.
+- **Verifier recomputation.** `scripts/verify-export.mjs` validates schema-
+  critical fields, registry joins, resolution/cutoff timing, freeze timing,
+  and scored-population rules. It invokes the pinned Python evaluator CLI for
+  forecast/comparison/vector numerical recomputation instead of maintaining a
+  second JavaScript scientific implementation. `--verify-live` additionally
+  queries live allocation verification endpoints; `--require-evaluator` makes
+  evaluator absence a failure rather than a skip.
+- **Eligibility replay.** `predictorPolicy` and `jurorPolicy` export with
+  member ids pseudonymized through the same actor namespace as the rows they
+  govern. Open and allowlist policies are therefore replayable offline even
+  though the ineligible raw rows remain visible for transparency. Trust-epoch
+  policies are honestly marked not offline-replayable from the export alone
+  because score blobs stay behind the trust-epoch endpoints.
+- **Offline verification fixture.** `pnpm verify:v18-fixture` builds a signed
+  deterministic v1.8 export in `out/v18-export-fixture/`, including resolved
+  forecast questions, latest-at-cutoff scoring, an ineligible predictor, an
+  ineligible high-magnitude juror row, comparison/vector results, a local
+  ledger cut, and a fresh Ed25519 export key. It then runs
+  `scripts/verify-export.mjs --require-evaluator` fully offline. The fixture
+  proves evaluator recomputation over the published pseudonymous projection;
+  it is not sample production data and does not require network access.
+- **Privacy boundary.** Raw rationale, notes, resolution statements, and
+  evidence references are hashes in the export. The evaluator verifier compares
+  the published projection and exact numerical semantics; it does not claim to
+  reconstruct hidden raw text. Forecast-score `scores` and per-question summary
+  rows both project raw question/forecast/predictor identifiers.
+
+Interpretation boundary: allocation counterfactuals, comparison vector scores,
+and forecast scores are evaluation artifacts. They are not welfare estimates,
+impact measurements, causal attribution, or automatic allocation instructions.

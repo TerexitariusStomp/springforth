@@ -340,13 +340,14 @@ export interface RetroShare {
 export function tallyRound(
   round: Pick<RetroRound, 'fund' | 'claimIds' | 'pointsPerBallot'>,
   ballots: RetroBallot[],
+  opts: { includeOverBudget?: boolean } = {},
 ): RetroShare[] {
   const acc = new Map<string, { sqrt: number; raw: number }>();
   for (const id of round.claimIds) acc.set(id, { sqrt: 0, raw: 0 });
   for (const b of ballots) {
     const cast = Object.entries(b.weights).filter(([id]) => acc.has(id));
     const total = cast.reduce((a, [, w]) => a + w, 0);
-    if (total > round.pointsPerBallot) continue;   // over-budget ballot discarded
+    if (total > round.pointsPerBallot && !opts.includeOverBudget) continue;   // over-budget ballot discarded
     for (const [id, w] of cast) {
       const row = acc.get(id)!;
       row.raw += w;
@@ -416,6 +417,7 @@ export const GOVERNABLE: Record<string, { default: string; describe: string }> =
   'qf.capPct':        { default: '',   describe: 'per-need match cap as fraction of fund (empty = uncapped)' },
   'pairwise.alpha':   { default: '4',  describe: 'trust-graph discoordination strength' },
   'pairwise.beta':    { default: '2',  describe: 'co-donation discoordination strength' },
+  'pairwise.M':       { default: '0.01', describe: 'pairwise2 coordinated-donation scale parameter' },
   'conviction.gamma': { default: '0.5', describe: 'time-weight on donations in conviction rounds' },
   'trust.cap':        { default: '3',  describe: 'max trust multiplier applied to surfacing' },
   'evidence.boost':   { default: '1',  describe: '0 disables evidence-weighted allocation' },

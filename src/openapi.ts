@@ -5,13 +5,15 @@ export const OPENAPI = {
   openapi: '3.1.0',
   info: {
     title: 'Springforth API',
-    version: '0.4.0',
+    version: '0.5.0',
     description:
       'Coordination + funding protocol: possibility graphs, quorum-based ' +
       'commitment, trust-aware quadratic funding, evidence oracles, ' +
-      'EigenTrust-gated governance, and signed dataset releases. ' +
-      'Non-custodial: chain endpoints return unsigned calldata for wallet signing.',
-    license: { name: 'MIT' },
+      'EigenTrust-gated governance, canonical allocation snapshots, ' +
+      'comparative evaluation, forecast calibration, and signed dataset ' +
+      'releases. Non-custodial: chain endpoints return unsigned calldata ' +
+      'for wallet signing.',
+    license: { name: 'AGPL-3.0-only' },
   },
   servers: [{ url: 'https://springforth.widespread.workers.dev' }],
   paths: {
@@ -75,7 +77,25 @@ export const OPENAPI = {
     },
     '/rounds/{id}/apply': { post: { summary: 'Submit a round application' } },
     '/rounds/{id}/review': { post: { summary: 'Admin: approve/reject applications' } },
-    '/rounds/{id}/close': { post: { summary: 'Admin: freeze allocations → payout intents' } },
+    '/rounds/{id}/close': { post: { summary: 'Admin: freeze canonical allocation snapshot + close round' } },
+    '/rounds/{id}/allocation': {
+      get: { summary: 'Frozen allocation status/output, or live preview while unfrozen/open' },
+    },
+    '/rounds/{id}/allocation/inputs.json': {
+      get: { summary: 'Canonical frozen allocation input package (RFC 8785 hash-bound)' },
+    },
+    '/rounds/{id}/allocation/outputs.json': {
+      get: { summary: 'Canonical frozen allocation output package' },
+    },
+    '/rounds/{id}/allocation/sensitivity.json': {
+      get: { summary: 'Deterministic fragility diagnostics — parameter/cap/demo/identity/leave-one-out scenarios' },
+    },
+    '/rounds/{id}/allocation/counterfactuals.json': {
+      get: { summary: 'Fixed-input mechanism counterfactuals: uniform/direct/LR/legacy pairwise plus evaluator pairwise2/CO-QF where available' },
+    },
+    '/rounds/{id}/allocation/verify': {
+      get: { summary: 'Verify snapshot hashes, exact recomputation, pinned trust edges, and ledger acceptance' },
+    },
     '/rounds/{id}/donate': { post: { summary: 'Record a donation intent' } },
     '/rounds/{id}/pledge': { post: { summary: 'Dominant-assurance pledge (refund if threshold unmet)' } },
     '/rounds/{id}/tx': { get: { summary: 'Unsigned Allo createPool/allocate calldata' } },
@@ -84,6 +104,57 @@ export const OPENAPI = {
     '/rounds/{id}/export/iati': { get: { summary: 'IATI activity XML export' } },
     '/rounds/{id}/export/hypercerts': { get: { summary: 'Hypercerts lexicon export' } },
     '/pledges': { get: { summary: 'List pledges' } },
+    '/comparisons': { get: { summary: 'List comparative-evaluation sets (HTML or JSON)' } },
+    '/comparisons/{id}': {
+      get: { summary: 'Comparison set detail + judgments; sparse evidence renders tied tiers, not false total orders' },
+    },
+    '/comparisons/{id}/judgments': {
+      post: { summary: 'Submit a pairwise judgment; registry freezes on first accepted judgment; optional frozen jurorPolicy enforced; magnitude >10 requires rationale' },
+    },
+    '/comparisons/{id}/suggest-next': {
+      get: { summary: 'Deterministic reason-coded next-pair suggestions for coverage/bridge/boundary gaps' },
+    },
+    '/comparisons/{id}/result': {
+      get: { summary: 'Computed partial-ranking result package (primary partial-BT plus diagnostics)' },
+    },
+    '/comparisons/{id}/result/inputs.json': { get: { summary: 'Canonical comparison input package' } },
+    '/comparisons/{id}/result/outputs.json': { get: { summary: 'Canonical comparison output package' } },
+    '/comparisons/{id}/result/sensitivity.json': { get: { summary: 'Comparison sensitivity/cap/leave-one-out diagnostics' } },
+    '/comparisons/{id}/result/verify': { get: { summary: 'Verify comparison canonical hashes, evaluator binding, and ledger acceptance pointer' } },
+    '/comparisons/{id}/score-vector': {
+      post: { summary: 'Score any subject-key allocation vector against frozen comparative evidence (mechanism-neutral; not welfare/impact)' },
+    },
+    '/admin/comparison-sets': {
+      post: { summary: 'Admin: open a canonical-subject comparison set with optional frozen jurorPolicy (open|allowlist|trust-epoch)' },
+    },
+    '/admin/comparison-sets/{id}/close': {
+      post: { summary: 'Admin: close and compute comparison result through evaluator lane; explicit capacity gap if unavailable' },
+    },
+    '/admin/comparison-sets/{id}/import-result': {
+      post: { summary: 'Admin: import offline evaluator CLI output after canonical input/output hash validation' },
+    },
+    '/forecast/questions': {
+      get: { summary: 'List forecast questions' },
+      post: { summary: 'Open an attested-completion forecast question for a possibility with optional frozen predictorPolicy' },
+    },
+    '/forecast/questions/{id}': {
+      get: { summary: 'Forecast question detail + forecasts + immutable quorum freezes' },
+    },
+    '/forecast/questions/{id}/forecasts': {
+      post: { summary: 'File a venue-neutral probability forecast (market|sim|attestor|model|manual), ledger-timestamped, subject to frozen predictorPolicy' },
+    },
+    '/forecast/scores': {
+      get: { summary: 'Latest evaluator-computed Brier/log/base-rate-skill/uncertainty calibration summary' },
+    },
+    '/admin/forecast/resolve': {
+      post: { summary: 'Admin: resolve due forecast questions under attested-completion policy v1' },
+    },
+    '/admin/forecast/score': {
+      post: { summary: 'Admin: compute and store forecast scoring summary through evaluator lane' },
+    },
+    '/admin/disputes/{id}/resolve': {
+      post: { summary: 'Admin: resolve or dismiss an open dispute; atomic ledgered governance action' },
+    },
     '/claims': {
       get: { summary: 'Impact claims (hypercert-shaped)' },
       post: { summary: 'File an impact claim' },
@@ -125,7 +196,18 @@ export const OPENAPI = {
       get: { summary: 'Issue a one-shot SIWE nonce for World App walletAuth binding' },
       post: { summary: 'Bind a World-verified wallet to an actor (MiniKit SIWE — one human, one actor)' },
     },
-    '/retro': { get: { summary: 'Retroactive rounds + EigenTrust badgeholder ballots' } },
+    '/retro': {
+      get: { summary: 'Retroactive rounds + EigenTrust badgeholder ballots' },
+      post: { summary: 'Admin: open a retroactive round (trust epoch pinned at open)' },
+    },
+    '/retro/{id}/allocation': {
+      get: { summary: 'Frozen retro tally status/output, or live preview while open' },
+    },
+    '/retro/{id}/allocation/inputs.json': { get: { summary: 'Canonical frozen retro input package: config, ballots, cohort, trust edges' } },
+    '/retro/{id}/allocation/outputs.json': { get: { summary: 'Canonical frozen retro tally output package' } },
+    '/retro/{id}/allocation/sensitivity.json': { get: { summary: 'Retro fragility diagnostics: ballot leave-one-out and cohort/filter scenarios' } },
+    '/retro/{id}/allocation/counterfactuals.json': { get: { summary: 'Retro counterfactual package when present' } },
+    '/retro/{id}/allocation/verify': { get: { summary: 'Verify retro snapshot hashes, tally recomputation, cohort filtering, trust pinning, ledger acceptance' } },
     '/governance': {
       get: { summary: 'Proposals, ballots, params, eligible voters (HTML or JSON)' },
     },

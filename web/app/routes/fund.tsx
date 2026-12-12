@@ -30,6 +30,13 @@ export default function Fund({ loaderData }: Route.ComponentProps) {
 	for (const d of o.donations) byCur.set(d.currency, (byCur.get(d.currency) ?? 0) + d.amount);
 	const totals = [...byCur.entries()].map(([c, a]) => `${c} ${MONEY.format(a)}`).join(" · ");
 	const open = o.rounds.filter((r) => !r.endowment);
+	const allocationSnapshotIds = new Set((o.allocationSnapshots ?? []).map((s) => s.id));
+	const proofState = (kind: "funding-round" | "retro-round", id: string, state: string) => {
+		if (state === "open") return { key: "detail.round.proof.live", variant: "ok" as const, frozen: false };
+		return allocationSnapshotIds.has(`alloc-${kind}-${id}`)
+			? { key: "detail.round.proof.frozen", variant: "lime" as const, frozen: true }
+			: { key: "detail.round.proof.legacy", variant: "gold" as const, frozen: false };
+	};
 
 	const accruedStr = o.endowment ? fmtMap(o.endowment.accrued) : "";
 	const principalStr = o.endowment ? fmtMap(o.endowment.principal) : "";
@@ -59,6 +66,7 @@ export default function Fund({ loaderData }: Route.ComponentProps) {
 						<div className="grid gap-4 md:grid-cols-2">
 							{open.map((r) => {
 								const g = o.gates.get(r.id);
+								const proof = proofState("funding-round", r.id, r.state);
 								return (
 									<div key={r.id} className={cardCls}>
 										<h3 className="font-display text-xl">
@@ -66,6 +74,7 @@ export default function Fund({ loaderData }: Route.ComponentProps) {
 										</h3>
 										<div className="mt-2 flex flex-wrap gap-1.5">
 											<Badge>{t(`status.${r.state}`)}</Badge>
+											<Badge variant={proof.variant}>{t(proof.key)}</Badge>
 											<Badge>{r.matchingFund.currency} {MONEY.format(r.matchingFund.amount)}</Badge>
 											<Badge>{r.eligibleNeedIds.length} {t("col.needs").toLowerCase()}</Badge>
 											{r.trustEpoch != null && (
@@ -131,18 +140,29 @@ export default function Fund({ loaderData }: Route.ComponentProps) {
 									<thead><tr>
 										<th className={thCls}>{t("col.round")}</th><th className={thCls}>{t("col.fund")}</th>
 										<th className={thCls}>{t("col.claims")}</th><th className={thCls}>{t("col.ballotClose")}</th>
-										<th className={thCls}>{t("col.state")}</th>
+										<th className={thCls}>{t("col.state")}</th><th className={thCls}>{t("detail.round.proof.title")}</th>
 									</tr></thead>
 									<tbody>
-										{o.retroRounds.map((r) => (
-											<tr key={r.id}>
-												<td className={tdCls}>{r.title || r.id}</td>
-												<td className={tdCls}>{r.fund ? `${MONEY.format(r.fund.amount)} ${r.fund.currency}` : "—"}</td>
-												<td className={tdCls}>{r.claimIds?.length ?? 0}</td>
-												<td className={`${tdCls} text-muted`}>{r.ballotClose.slice(0, 10)}</td>
-												<td className={tdCls}><Badge>{t(`status.${r.state}`)}</Badge></td>
-											</tr>
-										))}
+										{o.retroRounds.map((r) => {
+											const proof = proofState("retro-round", r.id, r.state);
+											return (
+												<tr key={r.id}>
+													<td className={tdCls}>{r.title || r.id}</td>
+													<td className={tdCls}>{r.fund ? `${MONEY.format(r.fund.amount)} ${r.fund.currency}` : "—"}</td>
+													<td className={tdCls}>{r.claimIds?.length ?? 0}</td>
+													<td className={`${tdCls} text-muted`}>{r.ballotClose.slice(0, 10)}</td>
+													<td className={tdCls}><Badge>{t(`status.${r.state}`)}</Badge></td>
+													<td className={tdCls}>
+														<Badge variant={proof.variant}>{t(proof.key)}</Badge>
+														{proof.frozen && (
+															<a href={`/retro/${r.id}/allocation/verify`} className="ml-2 text-xs font-semibold text-info underline">
+																{t("detail.round.proof.verify")}
+															</a>
+														)}
+													</td>
+												</tr>
+											);
+										})}
 									</tbody>
 								</table>
 							</div>

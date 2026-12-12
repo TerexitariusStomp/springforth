@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "artifactId": "tour-all",
   "engineVersion": "5.0.0",
-  "engineRevision": "sha256:101258147c3c950ad2e65971ebb5a5cfc41753cf0ba3d4a199ba9ec8ba773f2e",
+  "engineRevision": "sha256:66e6dba043f3f406049faf55a43f2ff11b099d9f4073fb16eddb3607b2aba1e8",
   "distributionIntegrity": "verified",
   "selection": {
     "agent": "codex",
@@ -24,6 +24,7 @@
       "harmony": "adjacent",
       "temperature": "warm"
     },
+    "tokenCanon": null,
     "profile": "none"
   },
   "inputs": [
@@ -90,13 +91,19 @@
       "bytes": 2263
     },
     {
+      "id": "rules",
+      "path": "catalog:rules",
+      "sha256": "sha256:ae63da9bb962cf96cddb7608ae28c0066d678f2ec32b22a91a4b3156c06ab51b",
+      "bytes": 5861
+    },
+    {
       "id": "craft",
       "path": "catalog:craft",
       "sha256": "sha256:cf337a06f68960ee01e99fa734da2955fe67db990e7cda3fb1d2729acd0bd1bd",
       "bytes": 4870
     }
   ],
-  "methodHash": "sha256:26aaaf014267af9b9c484f82b6afe48b35f9175da450f82cb958b23d5342ef7d",
+  "methodHash": "sha256:08f4cb3b63e0a35bd0a6b04b267dbcd23cf98ddeeadb40b28882180cfec45f92",
   "validationHash": "sha256:27967934239bf3a35087f24445b4ce469c47c295969969b760c448d8e9eb3b10",
   "validationSlices": {
     "target": "sha256:596b1589e8f0cc12c4e58474e3e1e5c276ea9d12afde4e637df912b0ddef0e6a",
@@ -109,15 +116,15 @@
   "bundle": {
     "kind": "bundle",
     "path": ".styleseed/bundles/tour-all.md",
-    "sha256": "sha256:16ad390a9fec3fca6d45036a84a6f1ea488ac0daa4c525256765ed669c1b7ee4",
-    "bytes": 22743
+    "sha256": "sha256:9520fef6d20839d8074e3d3cf3bab255fd9f7a08f7d423273cc17fafa97a0f88",
+    "bytes": 28611
   },
   "outputs": [
     {
       "kind": "bundle",
       "path": ".styleseed/bundles/tour-all.md",
-      "sha256": "sha256:16ad390a9fec3fca6d45036a84a6f1ea488ac0daa4c525256765ed669c1b7ee4",
-      "bytes": 22743
+      "sha256": "sha256:9520fef6d20839d8074e3d3cf3bab255fd9f7a08f7d423273cc17fafa97a0f88",
+      "bytes": 28611
     },
     {
       "kind": "palette-json",

@@ -4,12 +4,13 @@ import type { Route } from "./+types/round";
 import type { renderRoundPage } from '../../../src/portal/index';
 import { fetchUI } from "~/lib/api";
 import { SiteHeader, SiteFooter } from "~/components/site-header";
-import { HubHead, field, submit, tableCls, thCls, tdCls } from "~/components/hub";
+import { HubHead, field, submit, tableCls, thCls, tdCls, cardCls } from "~/components/hub";
+import { Badge } from "~/components/ui/badge";
 
 export async function loader({ request, context }: Route.LoaderArgs) {
-	const [round, donations, allocation, nodes] =
+	const [round, donations, allocation, nodes, proof = { status: "legacy-unfrozen" as const }] =
 		await fetchUI<Parameters<typeof renderRoundPage>>(context, request);
-	return { round, donations, allocation, nodes };
+	return { round, donations, allocation, nodes, proof };
 }
 
 export function meta({ data }: Route.MetaArgs) {
@@ -19,11 +20,17 @@ export function meta({ data }: Route.MetaArgs) {
 const MONEY = new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 });
 
 export default function Round({ loaderData }: Route.ComponentProps) {
-	const { round, donations, allocation, nodes } = loaderData;
+	const { round, donations, allocation, nodes, proof } = loaderData;
 	const { t } = useTranslation();
 	const label = new Map(nodes.map((n) => [n.id, n.label]));
 	const maxTotal = Math.max(...allocation.map((a) => a.total), 1);
 	const donors = new Set(donations.map((d) => d.donor)).size;
+	const proofKey = proof.status === "frozen-recomputable"
+		? "detail.round.proof.frozen"
+		: proof.status === "live-preview"
+			? "detail.round.proof.live"
+			: "detail.round.proof.legacy";
+	const proofVariant = proof.status === "frozen-recomputable" ? "lime" : proof.status === "live-preview" ? "ok" : "gold";
 
 	return (
 		<div className="min-h-screen bg-cream">
@@ -45,7 +52,25 @@ export default function Round({ loaderData }: Route.ComponentProps) {
 					· {t("detail.round.closes")} {round.closesAt.slice(0, 10)} · {donations.length} {t("misc.donations")}{" "}
 					{t("misc.from")} {donors} {t("misc.donors")}.
 				</p>
-				<p className="mt-2 text-sm">{t("detail.round.matchNote")}</p>
+
+				<section className={`${cardCls} mt-5`} aria-labelledby="allocation-proof">
+					<h2 id="allocation-proof" className="font-display text-xl">{t("detail.round.proof.title")}</h2>
+					<div className="mt-2 flex flex-wrap gap-1.5">
+						<Badge variant={proofVariant}>{t(proofKey)}</Badge>
+						{proof.advancedPending && <Badge variant="gold">{t("detail.round.proof.pending")}</Badge>}
+					</div>
+					<p className="mt-3 max-w-3xl text-sm text-muted">{t("detail.round.proof.body")}</p>
+					{proof.status === "frozen-recomputable" && (
+						<p className="mt-3 text-sm text-muted">
+							<a className="text-info underline" href={`/rounds/${round.id}/allocation/inputs.json`}>{t("detail.round.proof.inputs")}</a> ·{" "}
+							<a className="text-info underline" href={`/rounds/${round.id}/allocation/outputs.json`}>{t("detail.round.proof.outputs")}</a> ·{" "}
+							<a className="text-info underline" href={`/rounds/${round.id}/allocation/sensitivity.json`}>{t("detail.round.proof.sensitivity")}</a> ·{" "}
+							<a className="text-info underline" href={`/rounds/${round.id}/allocation/counterfactuals.json`}>{t("detail.round.proof.counterfactuals")}</a> ·{" "}
+							<a className="text-info underline" href={`/rounds/${round.id}/allocation/verify`}>{t("detail.round.proof.verify")}</a>
+						</p>
+					)}
+				</section>
+				<p className="mt-4 text-sm">{t("detail.round.matchNote")}</p>
 
 				<div tabIndex={0} role="region" aria-label={t("a11y.tableScroll")} className="mt-6 overflow-x-auto">
 					<table className={tableCls}>

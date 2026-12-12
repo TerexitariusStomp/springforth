@@ -16,8 +16,17 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Install uv
+        run: python3 -m pip install uv==0.13.10
+      - name: Install evaluator Python environment
+        working-directory: evaluator
+        run: uv python install 3.12 && uv sync --frozen
+      - name: Evaluator gates
+        working-directory: evaluator
+        run: uv lock --check && uv run pytest -q && uv run ruff check springforth_eval tests
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm design:check
+      - run: pnpm verify:v18-fixture
       - run: pnpm web:typecheck
       - run: pnpm web:build

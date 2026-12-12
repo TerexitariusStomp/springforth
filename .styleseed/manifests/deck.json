@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "artifactId": "deck",
   "engineVersion": "5.0.0",
-  "engineRevision": "sha256:101258147c3c950ad2e65971ebb5a5cfc41753cf0ba3d4a199ba9ec8ba773f2e",
+  "engineRevision": "sha256:66e6dba043f3f406049faf55a43f2ff11b099d9f4073fb16eddb3607b2aba1e8",
   "distributionIntegrity": "verified",
   "selection": {
     "agent": "codex",
@@ -24,6 +24,7 @@
       "harmony": "adjacent",
       "temperature": "warm"
     },
+    "tokenCanon": null,
     "profile": "none"
   },
   "inputs": [
@@ -90,13 +91,19 @@
       "bytes": 2263
     },
     {
+      "id": "rules",
+      "path": "catalog:rules",
+      "sha256": "sha256:f067dc9c9ab3bb965a67b3ef359eb61504a5f703d9b46ce0a6532f75f59358b1",
+      "bytes": 7954
+    },
+    {
       "id": "craft",
       "path": "catalog:craft",
       "sha256": "sha256:cf337a06f68960ee01e99fa734da2955fe67db990e7cda3fb1d2729acd0bd1bd",
       "bytes": 4870
     }
   ],
-  "methodHash": "sha256:7817971a0fdcf6d26678faa000feefa68a7803b4c800b664e9ff27d4161ec61d",
+  "methodHash": "sha256:fab89f35db5e75d9b21ee8cc4bbdb330d8ad7ab5903a9644004e7f224281f0c0",
   "validationHash": "sha256:1b70e946a55afe7ae95cafbb7abc59d31f30627923c597055e3efbfcda0cf605",
   "validationSlices": {
     "target": "sha256:51e4f85af0eb8e0417e8fe4a152ee57ed94777c4ebb994882548f13e1750cfa0",
@@ -109,15 +116,15 @@
   "bundle": {
     "kind": "bundle",
     "path": ".styleseed/bundles/deck.md",
-    "sha256": "sha256:a5d71f1efd07f5748745d1d62e8a92a7751bf00f710ad857b7f2aea5ac2575ac",
-    "bytes": 22543
+    "sha256": "sha256:fe439d98b9077781635b7d6f3ebc346c6cde349af058795dfb66d21d9ba599f1",
+    "bytes": 30504
   },
   "outputs": [
     {
       "kind": "bundle",
       "path": ".styleseed/bundles/deck.md",
-      "sha256": "sha256:a5d71f1efd07f5748745d1d62e8a92a7751bf00f710ad857b7f2aea5ac2575ac",
-      "bytes": 22543
+      "sha256": "sha256:fe439d98b9077781635b7d6f3ebc346c6cde349af058795dfb66d21d9ba599f1",
+      "bytes": 30504
     },
     {
       "kind": "palette-json",

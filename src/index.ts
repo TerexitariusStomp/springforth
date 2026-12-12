@@ -11,6 +11,8 @@ import {
   OpsReport, CoordinationEffort, BaselineReport, Readout, Dispute,
   OutcomeReport, Exposure, Intervention, Exit, AccessExclusion, Amendment,
   Advance, Disruption, DisruptionKind,
+  ForecastQuestion, Forecast, ForecastFreeze, ForecastScore,
+  ComparisonSet, Comparison, ComparisonResult, VectorScore, AllocationSnapshot,
   valueCoordinated,
 } from './core';
 import {
@@ -43,6 +45,7 @@ import {
   renderCollaboratePage, renderFundPage, renderImpactPage,
   renderCommunityPage, renderHowItWorksPage, renderMapPage, renderSearchPage,
   renderPlansPage, renderPlanPage,
+  renderComparisonIndex, renderComparisonPage,
   t, langFrom, LANGS, type Lang,
   tickerLines, tickerHtml, pageShell, pageHeader, FAVICON_SVG,
 } from './portal/index';
@@ -133,6 +136,19 @@ import {
   TRUST_INPUTS_SPEC, TRUST_SCORES_SPEC,
 } from './trustgraph.js';
 import {
+  computeAndStoreForecastScores, freezeQuorumForecasts, resolveForecastQuestions,
+} from './forecast.ts';
+import {
+  comparisonInput, computeAndStoreComparisonResult, scoreVector,
+  suggestNextComparison, validateComparisonJudgment, validateOfflineComparisonResponse, verifyComparisonResult,
+} from './comparison.ts';
+import { sha256Canonical } from './canon.ts';
+import { createEligibilityChecker, parseEligibilityPolicy, partitionByEligibility } from './eligibility.ts';
+import {
+  freezeFundingAllocation, freezeRetroAllocation,
+  getAllocationSnapshot, getAllocationSnapshotData, verifyFundingSnapshot, verifyRetroSnapshot,
+} from './allocation.ts';
+import {
   VOLUNTEER_GB, GB_PLACE, DATASET_SOURCES, fundingMaps, allocFor,
   loadMetrics, loadCommitments, loadResources, loadTrust,
   loadActorsDirectory, loadRoundsView, loadRetro, loadGovernance,
@@ -196,6 +212,8 @@ export interface Env {
   D1_PROXY_KEY?: string;      // bearer secret for the proxy (wrangler secret)
   EXPORT_SALT?: string;       // rotates the ops-export actor pseudonym salt
   BUILD_ID?: string;          // deployed revision stamped into export manifests
+  EVALUATOR_URL?: string;       // private FastAPI evaluator service endpoint
+  EVALUATOR_TOKEN?: string;     // bearer secret for the evaluator service
 }
 
 // When D1_PROXY_URL is set, env.DB is replaced by an HTTP facade pointed at
@@ -487,6 +505,8 @@ async function sweepPossibilities(env: Env, actor = 'system',
       if (!quorumMet(p, nodes, recs, count).met) continue;
       await put(env.DB, 'possibility', p.id, { ...p, status: 'quorum', quorumAt: iso });
       await ledgerAppend(env.DB, actor, 'possibility.quorum', { id: p.id });
+      await freezeQuorumForecasts(env, { ...p, status: 'quorum', quorumAt: iso }, iso)
+        .catch(() => ({ frozen: 0, skipped: 'freeze failed' }));
       // Seat the council — declarer + every committed participant.
       let seated = 0;
       if (await seatCouncil(env, p.id, p.declarerId, 'declarer', iso)) seated++;
@@ -1404,10 +1424,11 @@ export default {
             });
           }
           case 'fund': {
-            const [rv, pledges, retro, streams, poss] = await Promise.all([
+            const [rv, pledges, retro, streams, poss, allocationSnapshots] = await Promise.all([
               loadRoundsView(env), list<Pledge>(env.DB, 'pledge'),
               loadRetro(env), loadStreams(env),
               list<Possibility>(env.DB, 'possibility'),
+              list<AllocationSnapshot>(env.DB, 'allocation-snapshot'),
             ]);
             return page(req, renderFundPage, {
               lang,
@@ -1415,18 +1436,24 @@ export default {
               endowment: rv.endow,
               pledges,
               retroRounds: retro.rounds, badgeholders: retro.badgeholders,
+              allocationSnapshots,
               streams: streams.streams, yieldStreams: streams.yieldStreams,
               possibilities: poss.map((p) => ({ id: p.id, title: p.title })),
             });
           }
           case 'impact': {
-            const [metrics, evidence, ledger, datasets, claims, attestations, poss]
+            const [metrics, evidence, ledger, datasets, claims, attestations, poss,
+              forecastQuestions, forecastScore, comparisonSets, vectorScores]
               = await Promise.all([
                 loadMetrics(env), loadEvidence(env), loadLedgerSummary(env),
                 loadDatasets(env),
                 list<ImpactClaim>(env.DB, 'claim'),
                 list<Attestation>(env.DB, 'attestation'),
                 list<Possibility>(env.DB, 'possibility'),
+                list<ForecastQuestion>(env.DB, 'forecast-question'),
+                get<ForecastScore>(env.DB, 'forecast-score', 'latest'),
+                list<ComparisonSet>(env.DB, 'comparison-set'),
+                list<VectorScore>(env.DB, 'vector-score'),
               ]);
             return page(req, renderImpactPage, {
               lang, metrics,
@@ -1436,6 +1463,16 @@ export default {
               releases: datasets.releases, slices: datasets.available,
               verify: ledger.verify, events: ledger.events,
               possibilities: poss,
+              evaluation: {
+                questions: forecastQuestions.length,
+                resolvedQuestions: forecastQuestions.filter((q) => q.state === 'resolved').length,
+                invalidQuestions: forecastQuestions.filter((q) => q.state === 'invalid').length,
+                comparisonSets: comparisonSets.length,
+                computedComparisons: comparisonSets.filter((s) => s.state === 'computed').length,
+                capacityGaps: comparisonSets.filter((s) => s.state === 'computational-capacity-gap').length,
+                vectorScores: vectorScores.length,
+                score: forecastScore,
+              },
             });
           }
           case 'community': {
@@ -4096,6 +4133,7 @@ export default {
             minBackers: b.minBackers != null ? Number(b.minBackers) : undefined,
             skimBps: b.skimBps != null ? Number(b.skimBps) : undefined,
             endowment: b.endowment === true,
+            socialGroups: Array.isArray(b.socialGroups) ? b.socialGroups : undefined,
             // Pin the trust epoch at open — pairwise allocation computes
             // over its committed edges, recomputable at close.
             trustEpoch: (await ensureTrustEpoch(env))?.epoch,
@@ -4110,6 +4148,36 @@ export default {
         if (!round) return err('round not found', 404);
         const donations = (await list<Donation>(env.DB, 'donation'))
           .filter((d) => d.roundId === round.id);
+        if (req.method === 'GET' && seg[2] === 'allocation') {
+          const snapshot = await getAllocationSnapshot(env, 'funding-round', round.id);
+          const data = await getAllocationSnapshotData(env, 'funding-round', round.id);
+          if (seg.length === 3) {
+            if (!snapshot || !data) {
+              const allocation = await allocFor(env, round, donations);
+              return json({ roundId: round.id, status: 'live-preview', allocation });
+            }
+            return json({
+              roundId: round.id,
+              status: round.state === 'open' ? 'snapshot-present-round-open' : 'frozen-recomputable',
+              snapshot,
+              output: data.output,
+              links: {
+                inputs: `/rounds/${round.id}/allocation/inputs.json`,
+                outputs: `/rounds/${round.id}/allocation/outputs.json`,
+                sensitivity: `/rounds/${round.id}/allocation/sensitivity.json`,
+                counterfactuals: `/rounds/${round.id}/allocation/counterfactuals.json`,
+                verify: `/rounds/${round.id}/allocation/verify`,
+              },
+            });
+          }
+          if (!snapshot || !data) return err('allocation snapshot not found — round is legacy unfrozen or still open', 404);
+          if (seg[3] === 'inputs.json') return json(data.input);
+          if (seg[3] === 'outputs.json') return json(data.output);
+          if (seg[3] === 'sensitivity.json') return json(data.sensitivity ?? { unavailable: 'no sensitivity package' });
+          if (seg[3] === 'counterfactuals.json') return json(data.counterfactuals ?? { unavailable: 'no counterfactual package' });
+          if (seg[3] === 'verify') return json(await verifyFundingSnapshot(env, round));
+          return err('unknown allocation artifact', 404);
+        }
         // Public-spec exports — 360Giving grants JSON / IATI 2.03 XML.
         // Emitted against the live allocation; downstream CoVE-validatable.
         if (req.method === 'GET' && seg[2] === 'export' && seg[3]) {
@@ -4136,7 +4204,16 @@ export default {
           const nodes = await list<PlanNode>(env.DB, 'plannode');
           if (url.searchParams.get('format') === 'json')
             return json({ ...round, donations, allocation });
-          return page(req, renderRoundPage, round, donations, allocation, nodes,
+          const snapshot = await getAllocationSnapshot(env, 'funding-round', round.id);
+          const proof = {
+            status: round.state === 'open'
+              ? 'live-preview' as const
+              : snapshot
+                ? 'frozen-recomputable' as const
+                : 'legacy-unfrozen' as const,
+            advancedPending: snapshot?.evaluator?.available === false,
+          };
+          return page(req, renderRoundPage, round, donations, allocation, nodes, proof,
             langFrom(url, req.headers.get('cookie')));
         }
         if (req.method === 'GET' && seg[2] === 'donors' && seg[3]) {
@@ -4178,12 +4255,13 @@ export default {
         }
         if (req.method === 'POST' && seg[2] === 'close') {
           if (!authed(req, env)) return err('unauthorized', 401);
-          const allocation = await allocFor(env, round, donations);
-          const closed = { ...round, state: 'allocated' as const };
-          await put(env.DB, 'round', round.id, closed);
-          await ledgerAppend(env.DB, 'api', 'round.allocated',
-            { id: round.id, allocation });
-          return json({ ...closed, allocation });
+          if (round.state !== 'open') return err(`round is ${round.state}`, 409);
+          const frozen = await freezeFundingAllocation(env, round);
+          return json({
+            ...round, state: 'allocated',
+            allocation: frozen.data.output.rows,
+            allocationSnapshot: frozen.snapshot,
+          });
         }
         // On-chain creation — unsigned calldata for the signer's wallet.
         // Allo v2 requires a registry profile before pool creation.
@@ -4278,22 +4356,6 @@ export default {
             ? new Response(null, { status: 303, headers: { location: `/rounds/${round.id}/admin` } })
             : json(next);
         }
-        // Close — freezes the allocation snapshot; settlements stay
-        // external (payout refs recorded, never custodied here).
-        if (req.method === 'POST' && seg[2] === 'close') {
-          if (!authed(req, env)) return err('unauthorized', 401);
-          if (round.state !== 'open') return err(`round is ${round.state}`, 409);
-          const donations = (await list<Donation>(env.DB, 'donation'))
-            .filter((d) => d.roundId === round.id);
-          const allocation = await allocFor(env, round, donations);
-          await put(env.DB, 'round', round.id, { ...round, state: 'closed' });
-          await ledgerAppend(env.DB, 'api', 'round.closed',
-            { roundId: round.id, donations: donations.length,
-              allocation: allocation.map((r) => ({ need: r.needNodeId, match: r.match })) });
-          return (req.headers.get('accept') ?? '').includes('text/html')
-            ? new Response(null, { status: 303, headers: { location: `/rounds/${round.id}/admin` } })
-            : json({ ...round, state: 'closed', allocation });
-        }
         // Recurring support — Superfluid CFA streams on Celo. Intent is
         // recorded ledger-side; createFlow calldata is signer-facing;
         // the cron accrues elapsed·rate into periodic Donation records.
@@ -4372,6 +4434,239 @@ export default {
             return json(stream, 201);
           }
         }
+      }
+      // ── Comparative evaluation — partial rankings, not forced orders ──
+      if (seg[0] === 'comparisons') {
+        const wantsComparisonHtml = (req.headers.get('accept') ?? '').includes('text/html')
+          && url.searchParams.get('format') !== 'json';
+        if (req.method === 'GET' && seg.length === 1) {
+          const sets = await list<ComparisonSet>(env.DB, 'comparison-set');
+          return wantsComparisonHtml
+            ? page(req, renderComparisonIndex, sets, langFrom(url, req.headers.get('cookie')))
+            : json({ sets });
+        }
+        const set = await get<ComparisonSet>(env.DB, 'comparison-set', seg[1] ?? '');
+        if (!set) return err('comparison set not found', 404);
+        const rows = await listWhere<Comparison>(env.DB, 'comparison', "json_extract(json,'$.setId')=?", set.id);
+        if (req.method === 'GET' && seg.length === 2) {
+          if (!wantsComparisonHtml) return json({ ...set, comparisons: rows });
+          const result = await get<ComparisonResult>(env.DB, 'comparison-result', `cmpres-${set.id}`);
+          return page(req, renderComparisonPage, set, rows, result,
+            suggestNextComparison(set, rows), langFrom(url, req.headers.get('cookie')));
+        }
+        if (req.method === 'POST' && seg[2] === 'judgments') {
+          if (set.state !== 'open') return err(`comparison set is ${set.state}`, 409);
+          const b = await req.json() as Record<string, unknown>;
+          const valid = validateComparisonJudgment(set, b);
+          if (!valid.ok) return err(valid.error, 422);
+          const jurorDecision = await createEligibilityChecker(env.DB)(set.jurorPolicy, valid.value.juror);
+          if (!jurorDecision.ok) return err(jurorDecision.reason, 422);
+          const now = new Date().toISOString();
+          const row = Comparison.parse({
+            id: `cmp-${set.id}-${String(valid.value.juror).toLowerCase().replace(/\W+/g, '-')}-${Date.now().toString(36)}`,
+            setId: set.id, ...valid.value, at: now,
+          });
+          const writes: { kind: string; id: string; obj: unknown }[] = [
+            { kind: 'comparison', id: row.id, obj: row },
+          ];
+          if (!set.registryFrozenAt)
+            writes.push({ kind: 'comparison-set', id: set.id, obj: { ...set, registryFrozenAt: now } });
+          await ledgerAppendWith(env.DB, writes, {
+            actor: row.juror, kind: 'comparison.judged',
+            payload: { id: row.id, setId: set.id, a: row.a, b: row.b, winner: row.winner ?? null },
+          });
+          return json(row, 201);
+        }
+        if (req.method === 'GET' && seg[2] === 'suggest-next')
+          return json({ setId: set.id, suggestions: suggestNextComparison(set, rows) });
+        if (req.method === 'GET' && seg[2] === 'result') {
+          const result = await get<ComparisonResult>(env.DB, 'comparison-result', `cmpres-${set.id}`);
+          if (!result) return err('comparison result not computed', 404);
+          if (seg.length === 3) return json(result.result);
+          if (seg[3] === 'inputs.json') return json(result.input);
+          if (seg[3] === 'outputs.json') return json(result.result);
+          if (seg[3] === 'sensitivity.json') return json(result.sensitivity ?? { unavailable: 'no sensitivity package' });
+          if (seg[3] === 'verify') return json(verifyComparisonResult(set, result));
+          return err('unknown comparison artifact', 404);
+        }
+        if (req.method === 'POST' && seg[2] === 'score-vector') {
+          const scored = await scoreVector(env, set, await req.json() as Record<string, unknown>);
+          if (!scored.ok) return err(scored.error, scored.status ?? 422);
+          return json(scored.row, 201);
+        }
+      }
+      if (seg[0] === 'admin' && seg[1] === 'comparison-sets' && req.method === 'POST') {
+        if (!authed(req, env)) return err('unauthorized', 401);
+        if (seg.length === 2) {
+          const b = await req.json() as Record<string, unknown>;
+          const subjects = Array.isArray(b.subjects) ? b.subjects : [];
+          const keys = new Set<string>();
+          for (const subj of subjects) {
+            const key = String((subj as { key?: unknown }).key ?? '');
+            if (!key || keys.has(key)) return err('subject keys must be unique and non-empty', 422);
+            keys.add(key);
+          }
+          if (!keys.size) return err('subjects required', 422);
+          const policyParsed = parseEligibilityPolicy(b.jurorPolicy);
+          if (!policyParsed.ok) return err(`jurorPolicy: ${policyParsed.error}`, 422);
+          if (policyParsed.policy?.mode === 'trust-epoch'
+            && !(await getTrustEpochData(env.DB, policyParsed.policy.trustEpoch!)))
+            return err(`jurorPolicy trust epoch ${policyParsed.policy.trustEpoch} is not committed`, 422);
+          const set = ComparisonSet.parse({
+            id: String(b.id ?? `cmpset-${Date.now().toString(36)}`),
+            title: String(b.title ?? ''), purpose: String(b.purpose ?? ''),
+            context: String(b.context ?? ''), state: 'open', subjects,
+            jurorPolicy: policyParsed.policy,
+            roundId: b.roundId ? String(b.roundId) : undefined,
+            possibilityId: b.possibilityId ? String(b.possibilityId) : undefined,
+            algorithm: 'partial-bt/v1', createdAt: new Date().toISOString(),
+          });
+          await ledgerAppendWith(env.DB, [
+            { kind: 'comparison-set', id: set.id, obj: set },
+          ], { actor: 'api', kind: 'comparison.set_opened', payload: { id: set.id, subjects: subjects.length } });
+          return json(set, 201);
+        }
+        if (seg[3] === 'import-result') {
+          const set = await get<ComparisonSet>(env.DB, 'comparison-set', seg[2] ?? '');
+          if (!set) return err('comparison set not found', 404);
+          if (set.state === 'computed') {
+            const existing = await get<ComparisonResult>(env.DB, 'comparison-result', `cmpres-${set.id}`);
+            return json({ ok: true, alreadyComputed: true, result: existing });
+          }
+          const rows = await listWhere<Comparison>(env.DB, 'comparison', "json_extract(json,'$.setId')=?", set.id);
+          const partition = await partitionByEligibility(env.DB, set.jurorPolicy, rows, (row) => row.juror);
+          const body = await req.json().catch(() => null);
+          const valid = validateOfflineComparisonResponse(set, partition.eligibleRows, body, partition.excluded);
+          if (!valid.ok) return err(valid.error, 422);
+          const closed = await computeAndStoreComparisonResult(env, set, valid.response);
+          if (!closed.ok) return err(closed.error, 503);
+          return json({ ok: true, lane: 'offline-cli', result: closed.result });
+        }
+        if (seg[3] === 'close') {
+          const set = await get<ComparisonSet>(env.DB, 'comparison-set', seg[2] ?? '');
+          if (!set) return err('comparison set not found', 404);
+          if (set.state === 'computed') {
+            const existing = await get<ComparisonResult>(env.DB, 'comparison-result', `cmpres-${set.id}`);
+            return json({ ok: true, alreadyComputed: true, result: existing });
+          }
+          const closed = await computeAndStoreComparisonResult(env, set);
+          if (!closed.ok) return err(closed.error, 503);
+          return json({ ok: true, result: closed.result });
+        }
+      }
+      // ── Venue-neutral forecast calibration ─────────────────────────
+      if (seg[0] === 'forecast') {
+        if (req.method === 'GET' && seg[1] === 'questions' && seg.length === 2) {
+          const questions = await list<ForecastQuestion>(env.DB, 'forecast-question');
+          return json({ questions });
+        }
+        if (req.method === 'POST' && seg[1] === 'questions' && seg.length === 2) {
+          if (!authed(req, env)) return err('unauthorized', 401);
+          const b = await req.json() as Record<string, unknown>;
+          const possibilityId = String(b.possibilityId ?? '');
+          const p = await get<Possibility>(env.DB, 'possibility', possibilityId);
+          if (!p) return err('possibility not found', 404);
+          if (!String(b.resolutionStatement ?? '').trim()) return err('resolutionStatement required', 422);
+          const policyParsed = parseEligibilityPolicy(b.predictorPolicy);
+          if (!policyParsed.ok) return err(`predictorPolicy: ${policyParsed.error}`, 422);
+          if (policyParsed.policy?.mode === 'trust-epoch'
+            && !(await getTrustEpochData(env.DB, policyParsed.policy.trustEpoch!)))
+            return err(`predictorPolicy trust epoch ${policyParsed.policy.trustEpoch} is not committed`, 422);
+          const q = ForecastQuestion.parse({
+            id: String(b.id ?? `fq-${possibilityId.toLowerCase().replace(/\W+/g, '-')}-${Date.now().toString(36)}`),
+            possibilityId,
+            resolutionStatement: String(b.resolutionStatement),
+            policyId: 'springforth.attested-completion/v1',
+            predictorPolicy: policyParsed.policy,
+            cutoff: String(b.cutoff ?? ''),
+            minAttesters: b.minAttesters != null ? Number(b.minAttesters) : 3,
+            disputeGraceHours: b.disputeGraceHours != null ? Number(b.disputeGraceHours) : 72,
+            state: 'open', createdAt: new Date().toISOString(),
+          });
+          await ledgerAppendWith(env.DB, [
+            { kind: 'forecast-question', id: q.id, obj: q },
+          ], { actor: 'api', kind: 'forecast.question_opened', payload: { id: q.id, possibilityId } });
+          return json(q, 201);
+        }
+        if (seg[1] === 'questions' && seg[2]) {
+          const q = await get<ForecastQuestion>(env.DB, 'forecast-question', seg[2]);
+          if (!q) return err('forecast question not found', 404);
+          if (req.method === 'GET' && seg.length === 3) {
+            const forecasts = (await list<Forecast>(env.DB, 'forecast')).filter((f) => f.questionId === q.id);
+            const freezes = (await list<ForecastFreeze>(env.DB, 'forecast-freeze')).filter((f) => f.questionId === q.id);
+            return json({ ...q, forecasts, freezes });
+          }
+          if (req.method === 'POST' && seg[3] === 'forecasts') {
+            if (q.state !== 'open') return err(`question is ${q.state}`, 409);
+            const b = await req.json() as Record<string, unknown>;
+            const predictor = String(b.predictor ?? b.actor ?? '');
+            const probability = Number(b.probability);
+            if (!predictor || !(probability >= 0 && probability <= 1))
+              return err('predictor and probability in [0,1] required', 422);
+            const predictorDecision = await createEligibilityChecker(env.DB)(q.predictorPolicy, predictor);
+            if (!predictorDecision.ok) return err(predictorDecision.reason, 422);
+            const surface = String(b.surface ?? 'manual');
+            if (!['market', 'sim', 'attestor', 'model', 'manual'].includes(surface))
+              return err('surface must be market|sim|attestor|model|manual', 422);
+            const now = new Date().toISOString();
+            const f = Forecast.parse({
+              id: `fc-${q.id}-${predictor.toLowerCase().replace(/\W+/g, '-')}-${Date.now().toString(36)}`,
+              questionId: q.id, possibilityId: q.possibilityId,
+              surface, source: String(b.source ?? ''), venue: b.venue ? String(b.venue) : undefined,
+              predictor, probability, filedAt: now,
+              externalAt: b.externalAt ? String(b.externalAt) : undefined,
+              evidenceRef: b.evidenceRef ? String(b.evidenceRef) : undefined,
+              modelVersion: b.modelVersion ? String(b.modelVersion) : undefined,
+              liquidity: b.liquidity != null ? Number(b.liquidity) : undefined,
+              volume: b.volume != null ? Number(b.volume) : undefined,
+              uniqueTraders: b.uniqueTraders != null ? Number(b.uniqueTraders) : undefined,
+              spread: b.spread != null ? Number(b.spread) : undefined,
+              depth: b.depth != null ? Number(b.depth) : undefined,
+            });
+            await ledgerAppendWith(env.DB, [
+              { kind: 'forecast', id: f.id, obj: f },
+            ], { actor: predictor, kind: 'forecast.filed', payload: { id: f.id, questionId: q.id, probability } });
+            return json(f, 201);
+          }
+        }
+        if (req.method === 'GET' && seg[1] === 'scores') {
+          const score = await get<ForecastScore>(env.DB, 'forecast-score', 'latest');
+          return score ? json(score) : err('forecast scores not computed — evaluator lane required', 404);
+        }
+      }
+      if (seg[0] === 'admin' && seg[1] === 'forecast' && req.method === 'POST') {
+        if (!authed(req, env)) return err('unauthorized', 401);
+        if (seg[2] === 'resolve')
+          return json(await resolveForecastQuestions(env, {
+            limit: Number(url.searchParams.get('limit')) || 10,
+          }));
+        if (seg[2] === 'score')
+          return json(await computeAndStoreForecastScores(env));
+      }
+      if (seg[0] === 'admin' && seg[1] === 'disputes' && seg[3] === 'resolve' && req.method === 'POST') {
+        if (!authed(req, env)) return err('unauthorized', 401);
+        const dispute = await get<Dispute>(env.DB, 'dispute', seg[2] ?? '');
+        if (!dispute) return err('dispute not found', 404);
+        if (dispute.state !== 'open') return err(`dispute is ${dispute.state}`, 409);
+        const b = await req.json().catch(() => ({})) as Record<string, unknown>;
+        const state = String(b.state ?? 'resolved');
+        if (!['resolved', 'dismissed'].includes(state)) return err('state must be resolved|dismissed', 422);
+        const at = new Date().toISOString();
+        const next: Dispute = { ...dispute, state: state as Dispute['state'], resolvedAt: at };
+        await ledgerAppendWith(env.DB, [
+          { kind: 'dispute', id: dispute.id, obj: next },
+        ], {
+          actor: 'api', kind: 'ops.dispute_resolved',
+          payload: {
+            id: dispute.id,
+            targetKind: dispute.targetKind,
+            targetId: dispute.targetId,
+            state,
+            resolutionNote: String(b.resolutionNote ?? ''),
+          },
+          at,
+        });
+        return json(next);
       }
       // ── Impact claims + attestations ────────────────────────────────
       if (seg[0] === 'claims') {
@@ -4777,8 +5072,37 @@ export default {
         if (!rr) return err('retro round not found', 404);
         const ballots = (await list<RetroBallot>(env.DB, 'retroballot'))
           .filter((x) => x.roundId === rr.id);
+        if (req.method === 'GET' && seg[2] === 'allocation') {
+          const snapshot = await getAllocationSnapshot(env, 'retro-round', rr.id);
+          const data = await getAllocationSnapshotData(env, 'retro-round', rr.id);
+          if (seg.length === 3) {
+            if (!snapshot || !data)
+              return json({ roundId: rr.id, status: 'live-preview', tally: tallyRound(rr, ballots) });
+            return json({
+              roundId: rr.id, status: 'frozen-recomputable', snapshot, output: data.output,
+              links: {
+                inputs: `/retro/${rr.id}/allocation/inputs.json`,
+                outputs: `/retro/${rr.id}/allocation/outputs.json`,
+                sensitivity: `/retro/${rr.id}/allocation/sensitivity.json`,
+                counterfactuals: `/retro/${rr.id}/allocation/counterfactuals.json`,
+                verify: `/retro/${rr.id}/allocation/verify`,
+              },
+            });
+          }
+          if (!snapshot || !data) return err('allocation snapshot not found — round is legacy unfrozen or still open', 404);
+          if (seg[3] === 'inputs.json') return json(data.input);
+          if (seg[3] === 'outputs.json') return json(data.output);
+          if (seg[3] === 'sensitivity.json') return json(data.sensitivity ?? { unavailable: 'no sensitivity package' });
+          if (seg[3] === 'counterfactuals.json') return json(data.counterfactuals ?? { unavailable: 'no counterfactual package' });
+          if (seg[3] === 'verify') return json(await verifyRetroSnapshot(env, rr));
+          return err('unknown allocation artifact', 404);
+        }
         if (req.method === 'GET' && seg.length === 2) {
-          return json({ ...rr, ballots, tally: tallyRound(rr, ballots) });
+          const frozen = await getAllocationSnapshotData(env, 'retro-round', rr.id);
+          const tally = rr.state !== 'open' && frozen
+            ? (frozen.output.rows ?? []) as ReturnType<typeof tallyRound>
+            : tallyRound(rr, ballots);
+          return json({ ...rr, ballots, tally });
         }
         if (req.method === 'POST' && seg[2] === 'vote') {
           if (rr.state !== 'open') return err(`round is ${rr.state}`, 409);
@@ -4805,11 +5129,12 @@ export default {
         }
         if (req.method === 'POST' && seg[2] === 'tally') {
           if (!authed(req, env)) return err('unauthorized', 401);
-          const tally = tallyRound(rr, ballots);
-          const tallied = { ...rr, state: 'tallied' as const };
-          await put(env.DB, 'retroround', rr.id, tallied);
-          await ledgerAppend(env.DB, 'api', 'retro.tallied', { id: rr.id, tally });
-          return json({ ...tallied, tally });
+          if (rr.state !== 'open') return err(`round is ${rr.state}`, 409);
+          const frozen = await freezeRetroAllocation(env, rr);
+          return json({
+            ...rr, state: 'tallied', tally: frozen.tally,
+            allocationSnapshot: frozen.snapshot,
+          });
         }
       }
       // ── Assurance pledges on possibility cards ──────────────────────
@@ -5546,6 +5871,11 @@ ${pageHeader({ kicker: t(lang, 'nf.kicker'), title: t(lang, 'nf.h1'),
     await sweepPossibilities(env, 'cron').catch(async (e) => {
       console.error('possibility sweep failed', e);
       await ledgerAppend(env.DB, 'cron', 'cron.sweep_failed',
+        { error: String(e) }).catch(() => undefined);
+    });
+    await resolveForecastQuestions(env, { limit: 5 }).catch(async (e) => {
+      console.error('forecast resolution failed', e);
+      await ledgerAppend(env.DB, 'cron', 'forecast.resolution_failed',
         { error: String(e) }).catch(() => undefined);
     });
     const chainConfirmed = await syncChain(env).catch(() => 0);

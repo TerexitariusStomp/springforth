@@ -44,3 +44,50 @@ Position: the verification and evidence substrate other layers
 *consume* — a transparency-service-shaped export, not another
 dashboard. CIDS-aligned `outcome_report` field names keep records
 portable into the Common Impact Data Standard ecosystem.
+
+## v1.8 scientific-evaluation position
+
+The evaluation layer now targets a second competitive axis: reproducible
+allocation and calibration science. Claims below are limited to artifacts that
+exist in the repository or API.
+
+| Capability | Deep Funding-style pairwise pipelines | RetroPGF-style tallying | Gitcoin/Allo-style QF | Springforth v1.8 |
+|---|---|---|---|---|
+| Canonical input freeze | often dataset files, but pipeline linkage/versioning incomplete | usually UI/tally output, not full canonical input package | round data exists, recompute package usually bespoke | **yes — input/params/output hashes + ledger acceptance** |
+| Sparse-evidence ranking honesty | complete rankings commonly implied | n/a | n/a | **partial-BT tied tiers; disconnected evidence explicit** |
+| Juror-weight misuse resistance | often unclear | n/a | n/a | **no inferred juror reliability weights; diagnostics labeled non-reliability** |
+| Magnitude-outlier handling | varies; often opaque | n/a | n/a | **ratio-scale assumption explicit; caps/robust secondary model** |
+| Mechanism-neutral vector comparison | mechanism scores itself | mechanism scores itself | mechanism scores itself | **uniform/direct/LR/legacy pairwise/pairwise2/CO-QF/manual vectors against same frozen comparisons** |
+| Outcome calibration | juror-agreement resolution is not downstream outcome verification | not native | not native | **attested-completion yes/no/invalid resolution + Brier/log/BSS/thinness diagnostics** |
+| One-command numerical verification | no common artifact | no | no | **`scripts/verify-export.mjs` invokes the same Python evaluator CLI** |
+| Live market integration | sometimes proposed | no | no | deliberately no — forecasts measured, not obeyed |
+
+### What Springforth can now claim
+
+- **End-to-end recomputability:** frozen funding and retro allocation artifacts
+  expose canonical inputs/outputs/sensitivity/counterfactuals and live verify
+  endpoints; export rows bind the same hashes at a ledger cut.
+- **Scientifically safer comparative evaluation:** sparse evidence produces
+  tied tiers rather than false total orderings; magnitude judgments are
+  secondary and assumption-labeled; conflicts/sparsity/outliers are first-class
+  diagnostics.
+- **Mechanism-neutral comparison:** automatic baselines are generated only by
+  exact frozen subject/allocation identifier linkage. No fuzzy repo/name
+  matching is used.
+- **Calibration beyond juror agreement:** forecasts are resolved against the
+  ledger's attested-completion policy, with invalid/unresolved rows excluded
+  and small-n calibration claims suppressed.
+- **Upstream-composed implementation:** heavy numerical work uses pinned,
+  licensed scientific dependencies and vendored GPL upstreams rather than a
+  hidden second implementation.
+
+### What still cannot be claimed
+
+- No causal claim that funding or a mechanism caused impact.
+- No Bayesian-optimal active-learning claim for next-pair suggestions.
+- No claim that pairwise2/CO-QF are production money-moving defaults; they are
+  counterfactual/comparator lanes until deployment economics and governance
+  approve them.
+- No live market integration or verifiable external market timestamp claims.
+- No superiority claim where a competitor artifact was not directly measured;
+  the table is a capability comparison, not a benchmark score.

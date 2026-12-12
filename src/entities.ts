@@ -355,6 +355,13 @@ export const FundingRound = z.object({
   // discoordination over this epoch's committed edges, not the live
   // graph, so the match is recomputable at close (docs/TRUSTGRAPH.md).
   trustEpoch: z.number().int().min(1).optional(),
+  // Explicit social groups for the CO-QF comparator. These are never
+  // inferred from donation behavior; missing groups make CO-QF honestly
+  // unavailable rather than fabricating plural structure.
+  socialGroups: z.array(z.object({
+    id: z.string().min(1),
+    members: z.record(z.string(), z.number().min(0)),
+  })).optional(),
 });
 export type FundingRound = z.infer<typeof FundingRound>;
 
@@ -428,6 +435,51 @@ export const Donation = z.object({
   at: z.string().datetime(),
 });
 export type Donation = z.infer<typeof Donation>;
+
+// Canonical allocation snapshot — the funding/retro analogue of a trust
+// epoch. The journal row commits hashes at a ledger cut; the data row is
+// the recompute package. Outputs frozen at close/tally are the reads for
+// non-open rounds, so later evidence or governance changes cannot make a
+// historical allocation drift.
+export const AllocationSnapshot = z.object({
+  id: z.string().min(1),
+  subjectKind: z.enum(['funding-round', 'retro-round']),
+  subjectId: z.string().min(1),
+  spec: z.literal('springforth.allocation-snapshot/v1'),
+  cut: z.object({
+    seq: z.number().int(),
+    ledgerHead: z.string().min(1),
+    at: z.string().datetime(),
+  }),
+  mechanism: z.string().min(1),
+  inputHash: z.string().min(1),
+  paramsHash: z.string().min(1),
+  outputHash: z.string().min(1),
+  sensitivityHash: z.string().min(1).optional(),
+  counterfactualsHash: z.string().min(1).optional(),
+  evaluator: z.object({
+    name: z.string().min(1),
+    version: z.string().min(1),
+    lane: z.enum(['worker-ts', 'service', 'offline-cli']),
+    available: z.boolean().optional(),
+    detail: z.string().optional(),
+  }).optional(),
+  createdAt: z.string().datetime(),
+});
+export type AllocationSnapshot = z.infer<typeof AllocationSnapshot>;
+
+export const AllocationSnapshotData = z.object({
+  id: z.string().min(1),
+  subjectKind: z.enum(['funding-round', 'retro-round']),
+  subjectId: z.string().min(1),
+  spec: z.literal('springforth.allocation-snapshot-data/v1'),
+  input: z.record(z.string(), z.unknown()),
+  params: z.record(z.string(), z.unknown()),
+  output: z.record(z.string(), z.unknown()),
+  sensitivity: z.record(z.string(), z.unknown()).optional(),
+  counterfactuals: z.record(z.string(), z.unknown()).optional(),
+});
+export type AllocationSnapshotData = z.infer<typeof AllocationSnapshotData>;
 
 export const PledgeState = z.enum(['pending', 'bound', 'released', 'refunded']);
 
@@ -1153,6 +1205,166 @@ export const AccessExclusion = z.object({
   at: z.string().datetime(),
 });
 export type AccessExclusion = z.infer<typeof AccessExclusion>;
+
+// Frozen admission rule for public juror/predictor identifiers. This is
+// deliberately not called personhood or identity proof: it is an explicit
+// reviewable eligibility boundary. `allowlist` pins exact actor ids;
+// `trust-epoch` pins a committed trust epoch and minimum integer score.
+export const EligibilityPolicy = z.object({
+  mode: z.enum(['open', 'allowlist', 'trust-epoch']).default('open'),
+  members: z.array(z.string()).default([]),
+  trustEpoch: z.number().int().min(1).optional(),
+  minValue: z.number().int().min(0).default(1),
+});
+export type EligibilityPolicy = z.infer<typeof EligibilityPolicy>;
+
+// Venue-neutral forecast calibration. Forecasts are measurements filed
+// against an occurrence-resolution policy; they never allocate funds and
+// never claim impact attribution. `filedAt` is ledger/system filing time;
+// external venue timestamps are claims carried separately.
+export const ForecastQuestion = z.object({
+  id: z.string().min(1),
+  possibilityId: z.string().min(1),
+  resolutionStatement: z.string().min(1),
+  policyId: z.literal('springforth.attested-completion/v1'),
+  cutoff: z.string().datetime(),
+  minAttesters: z.number().int().min(1).default(3),
+  disputeGraceHours: z.number().int().min(0).default(72),
+  predictorPolicy: EligibilityPolicy.optional(),
+  state: z.enum(['open', 'resolved', 'invalid']).default('open'),
+  resolution: z.object({
+    outcome: z.enum(['yes', 'no', 'invalid']),
+    resolvedAt: z.string().datetime(),
+    completionAt: z.string().datetime().optional(),
+    positiveAttesters: z.array(z.string()).default([]),
+    negativeAttesters: z.array(z.string()).default([]),
+    openDisputeIds: z.array(z.string()).default([]),
+    basisHash: z.string().min(1),
+  }).optional(),
+  createdAt: z.string().datetime(),
+});
+export type ForecastQuestion = z.infer<typeof ForecastQuestion>;
+
+export const Forecast = z.object({
+  id: z.string().min(1),
+  questionId: z.string().min(1),
+  possibilityId: z.string().min(1),
+  surface: z.enum(['market', 'sim', 'attestor', 'model', 'manual']),
+  source: z.string().default(''),
+  venue: z.string().optional(),
+  predictor: z.string().min(1),
+  probability: z.number().min(0).max(1),
+  filedAt: z.string().datetime(),
+  externalAt: z.string().datetime().optional(),
+  evidenceRef: z.string().optional(),
+  modelVersion: z.string().optional(),
+  liquidity: z.number().min(0).optional(),
+  volume: z.number().min(0).optional(),
+  uniqueTraders: z.number().int().min(0).optional(),
+  spread: z.number().min(0).optional(),
+  depth: z.number().min(0).optional(),
+});
+export type Forecast = z.infer<typeof Forecast>;
+
+export const ForecastFreeze = z.object({
+  id: z.string().min(1),
+  questionId: z.string().min(1),
+  forecastId: z.string().min(1),
+  possibilityId: z.string().min(1),
+  surface: Forecast.shape.surface,
+  source: z.string().default(''),
+  predictor: z.string().min(1),
+  probability: z.number().min(0).max(1),
+  filedAt: z.string().datetime(),
+  frozenAt: z.string().datetime(),
+  quorumAt: z.string().datetime(),
+});
+export type ForecastFreeze = z.infer<typeof ForecastFreeze>;
+
+export const ForecastScore = z.object({
+  id: z.string().min(1),
+  spec: z.literal('springforth.forecast-score/v1'),
+  inputHash: z.string().min(1),
+  outputHash: z.string().min(1),
+  result: z.record(z.string(), z.unknown()),
+  computedAt: z.string().datetime(),
+});
+export type ForecastScore = z.infer<typeof ForecastScore>;
+
+// Comparative evaluation — sparse pairwise evidence is represented as
+// partial rankings/tied tiers, never as a forced complete order. Registry
+// entries freeze when the first judgment lands; aliases/redirect provenance
+// prevent the subject drift seen in raw evaluator CSVs.
+export const ComparisonSubject = z.object({
+  key: z.string().min(1),
+  kind: z.string().min(1),
+  internalId: z.string().optional(),
+  canonicalUri: z.string().optional(),
+  aliases: z.array(z.string()).default([]),
+  label: z.string().min(1),
+});
+export type ComparisonSubject = z.infer<typeof ComparisonSubject>;
+
+export const ComparisonSet = z.object({
+  id: z.string().min(1),
+  title: z.string().min(1),
+  purpose: z.string().default(''),
+  context: z.string().default(''),
+  state: z.enum(['open', 'closed', 'computed', 'computational-capacity-gap']).default('open'),
+  subjects: z.array(ComparisonSubject).min(1),
+  registryFrozenAt: z.string().datetime().optional(),
+  jurorPolicy: EligibilityPolicy.optional(),
+  roundId: z.string().optional(),
+  possibilityId: z.string().optional(),
+  algorithm: z.literal('partial-bt/v1').default('partial-bt/v1'),
+  resultInputHash: z.string().optional(),
+  resultOutputHash: z.string().optional(),
+  createdAt: z.string().datetime(),
+  closedAt: z.string().datetime().optional(),
+});
+export type ComparisonSet = z.infer<typeof ComparisonSet>;
+
+export const Comparison = z.object({
+  id: z.string().min(1),
+  setId: z.string().min(1),
+  juror: z.string().min(1),
+  a: z.string().min(1),
+  b: z.string().min(1),
+  winner: z.string().optional(),
+  magnitude: z.number().min(1).default(1),
+  rationale: z.string().default(''),
+  note: z.string().default(''),
+  at: z.string().datetime(),
+});
+export type Comparison = z.infer<typeof Comparison>;
+
+export const ComparisonResult = z.object({
+  id: z.string().min(1),
+  setId: z.string().min(1),
+  spec: z.literal('springforth.comparison-result/v1'),
+  inputHash: z.string().min(1),
+  outputHash: z.string().min(1),
+  input: z.record(z.string(), z.unknown()),
+  result: z.record(z.string(), z.unknown()),
+  sensitivity: z.record(z.string(), z.unknown()).optional(),
+  computedAt: z.string().datetime(),
+});
+export type ComparisonResult = z.infer<typeof ComparisonResult>;
+
+export const VectorScore = z.object({
+  id: z.string().min(1),
+  setId: z.string().min(1),
+  label: z.string().min(1),
+  mechanism: z.string().default(''),
+  submitter: z.string().optional(),
+  vector: z.record(z.string(), z.number().min(0)),
+  vectorHash: z.string().min(1),
+  inputHash: z.string().min(1),
+  outputHash: z.string().min(1),
+  result: z.record(z.string(), z.unknown()),
+  at: z.string().datetime(),
+});
+export type VectorScore = z.infer<typeof VectorScore>;
 
 // Amendment — a labeled change to frozen parameters, metric definitions,
 // or cohort membership after data collection began. The ledger's

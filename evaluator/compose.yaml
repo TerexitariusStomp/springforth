@@ -1,0 +1,21 @@
+# Local/private rehearsal composition for the evaluator service. It refuses
+# to start without a runtime token; do not commit a real token here.
+services:
+  evaluator:
+    build: .
+    image: springforth-evaluator:local
+    environment:
+      EVALUATOR_TOKEN: ${EVALUATOR_TOKEN:?set EVALUATOR_TOKEN to a high-entropy runtime secret before starting this service}
+    ports:
+      - "127.0.0.1:${EVALUATOR_PORT:-8789}:8789"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    healthcheck:
+      test: ["CMD", "/opt/venv/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8789/health', timeout=2).read()"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

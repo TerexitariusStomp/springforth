@@ -1,7 +1,7 @@
 // /impact — the proof hub. Sections: results scoreboard, value in money,
 // impact claims, open-evidence readings, the chain-verified ledger, and
 // dataset releases. Every figure is ledger-derived — nothing invented.
-import type { Attestation, DatasetRelease, ImpactClaim, OracleCheck, Possibility } from '../core';
+import type { Attestation, DatasetRelease, ForecastScore, ImpactClaim, OracleCheck, Possibility } from '../core';
 import type { PlanNode } from '../coordination';
 import { pageShell } from './theme.ts';
 import { t, type Lang } from './i18n.ts';
@@ -16,6 +16,7 @@ const esc = (s: string) =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 const MONEY = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const NUM3 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 3 });
 
 export interface ValueRow {
   committed: number; matched: number; inKind: number; volunteerTime: number;
@@ -52,6 +53,16 @@ export interface ImpactPageInput {
   verify: LedgerVerify;
   events: LedgerEventRow[];
   possibilities: Possibility[];   // for ticker humanization
+  evaluation?: {
+    questions: number;
+    resolvedQuestions: number;
+    invalidQuestions: number;
+    comparisonSets: number;
+    computedComparisons: number;
+    capacityGaps: number;
+    vectorScores: number;
+    score: ForecastScore | null;
+  };
 }
 
 const RESULT_KEYS = [
@@ -184,6 +195,49 @@ ${lines.length ? `<ul>${lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul>` :
 <p><a href="/ledger">${esc(t(lang, 'hub.impact.proof.browse'))} →</a> · <a href="/ledger/verify">${esc(t(lang, 'hub.impact.proof.verify'))} →</a></p>
 ${howItWorks(lang, 'how.impact.ledger', 's6')}`;
 
+  /* #calibration — forecast scores + comparative-evidence coverage. These
+     numbers evaluate occurrence forecasting and mechanism agreement; they do
+     not claim welfare impact or causal attribution. */
+  const ev = o.evaluation;
+  type SurfaceSummary = {
+    surface: string; n: number; meanBrier?: number | null; meanLogScore?: number | null;
+    brierSkillScore?: number | null; standardError?: number | null;
+    thinCount?: number; missingDepthMetadataCount?: number; calibrationClaim?: string;
+  };
+  const surfaces = ((ev?.score?.result.surfaces ?? []) as SurfaceSummary[])
+    .slice().sort((a, b) => (a.meanBrier ?? 99) - (b.meanBrier ?? 99));
+  const best = surfaces.find((s) => typeof s.meanBrier === 'number');
+  const evalStats = ev ? [
+    { v: String(ev.resolvedQuestions), l: t(lang, 'hub.impact.calibration.resolved') },
+    { v: `${ev.computedComparisons}/${ev.comparisonSets}`, l: t(lang, 'hub.impact.calibration.comparisons') },
+    { v: String(ev.vectorScores), l: t(lang, 'hub.impact.calibration.vectorScores') },
+    { v: best?.meanBrier != null ? NUM3.format(best.meanBrier) : '—', l: t(lang, 'hub.impact.calibration.bestBrier') },
+  ] : [];
+  const surfaceRows = surfaces.map((s) => `<tr>
+<td><strong>${esc(s.surface)}</strong></td><td>${s.n}</td>
+<td>${s.meanBrier != null ? NUM3.format(s.meanBrier) : '—'}</td>
+<td>${s.meanLogScore != null ? NUM3.format(s.meanLogScore) : '—'}</td>
+<td>${s.brierSkillScore != null ? NUM3.format(s.brierSkillScore) : '—'}</td>
+<td>${s.standardError != null ? `±${NUM3.format(s.standardError)}` : '—'}</td>
+<td>${s.calibrationClaim === 'suppressed-small-n'
+  ? `<span class="badge gold">${esc(t(lang, 'hub.impact.calibration.smallN'))}</span>`
+  : `<span class="badge lime">${esc(t(lang, 'hub.impact.calibration.eligible'))}</span>`}</td>
+<td class="muted"><small>${s.thinCount ?? 0} ${esc(t(lang, 'hub.impact.calibration.thin'))} · ${s.missingDepthMetadataCount ?? 0} ${esc(t(lang, 'hub.impact.calibration.missingDepth'))}</small></td>
+</tr>`).join('\n');
+  const hasEvaluation = !!ev && (ev.questions > 0 || ev.comparisonSets > 0 || ev.vectorScores > 0 || !!ev.score);
+  const calibrationBody = !hasEvaluation
+    ? emptyState(t(lang, 'hub.impact.calibration.none'))
+    : `
+${statGrid(evalStats)}
+${!ev?.score ? `<p><span class="badge gold">${esc(t(lang, 'hub.impact.calibration.scoreUnavailable'))}</span></p>` : ''}
+${surfaceRows ? `<h3>${esc(t(lang, 'hub.impact.calibration.bySurface'))}</h3>
+<table><tr><th scope="col">${esc(t(lang, 'hub.impact.calibration.surface'))}</th><th scope="col">n</th><th scope="col">Brier</th><th scope="col">log</th><th scope="col">${esc(t(lang, 'hub.impact.calibration.skill'))}</th><th scope="col">SE</th><th scope="col">${esc(t(lang, 'col.status'))}</th><th scope="col">${esc(t(lang, 'hub.impact.calibration.depth'))}</th></tr>${surfaceRows}</table>` : ''}
+<p class="muted">${esc(t(lang, 'hub.impact.calibration.interpretation'))}</p>
+<p><a href="/forecast/questions">${esc(t(lang, 'hub.impact.calibration.questionsLink'))}</a> ·
+<a href="/forecast/scores">${esc(t(lang, 'hub.impact.calibration.scoresLink'))}</a> ·
+<a href="/comparisons">${esc(t(lang, 'hub.impact.calibration.comparisonsLink'))}</a></p>
+${ev?.invalidQuestions ? `<p class="muted"><small>${ev.invalidQuestions} ${esc(t(lang, 'hub.impact.calibration.invalid'))}</small></p>` : ''}`;
+
   /* #data — signed releases + always-live slices. */
   const relRows = o.releases.map((r) => `<tr>
 <td><strong>${esc(r.name)}</strong><br><small class="muted">${esc(r.id)}</small></td>
@@ -219,6 +273,7 @@ ${sliceList ? `<h3>${esc(t(lang, 'hub.impact.data.available'))}</h3><ul>${sliceL
     ['claims', o.claims.length, claimCards || emptyState(t(lang, 'hub.impact.claims.none')), t(lang, 'hub.impact.claims.lede')],
     ['evidence', o.checks.length, evidenceBody, t(lang, 'hub.impact.evidence.lede')],
     ['proof', undefined, proofBody, undefined],
+    ['calibration', ev?.resolvedQuestions ?? 0, calibrationBody, t(lang, 'hub.impact.calibration.lede')],
     ['data', o.releases.length, dataBody, t(lang, 'hub.impact.data.lede')],
   ];
 

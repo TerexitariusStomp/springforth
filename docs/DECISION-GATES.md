@@ -87,3 +87,18 @@ construction, never silent edits:
   proof criteria); filed visible, not forbidden.
 - `effectiveSeq` pins the ledger position where the new rule
   applies — pre- and post-amendment data stay separable.
+
+## Evaluation gates added in v1.8
+
+| Frozen/evidence artifact | Gates the decision | Evidence in the export/API |
+|---|---|---|
+| allocation input/params/output hashes | Was the payout allocation the one later evidence or parameters would have produced? | `allocation_snapshot`, `/allocation/inputs.json`, `/outputs.json`, `/verify` |
+| registry frozen at first judgment | Did subject definitions stay fixed while evidence arrived? | `comparison_set.registryFrozenAt`, canonical subjects |
+| magnitude rationale rule | Are extreme ratio claims inspectable? | `comparison.rationaleHash` for magnitude >10 |
+| explicit social groups | Is CO-QF a legitimate comparator or unavailable? | allocation input `socialGroups`; unavailable output when absent |
+| forecast cutoff + dispute grace | Was resolution timing predeclared? | `forecast_question.cutoff`, `disputeGraceHours`, resolution object |
+| quorum freeze | Can post-quorum backfills rewrite the pre-outcome record? | `forecast_freeze` rows |
+| minimum calibration n | Are we making reliability claims the sample cannot support? | `forecast_score.result.surfaces[].calibrationClaim` |
+
+Decision rule: treat missing/unavailable evaluator output as a capability gap,
+not as permission to substitute an undocumented approximation.

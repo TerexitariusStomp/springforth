@@ -6,7 +6,8 @@ import { renderFundPage } from '../src/portal/fund.ts';
 import { renderImpactPage } from '../src/portal/impact.ts';
 import { renderCommunityPage } from '../src/portal/community.ts';
 import { renderHowItWorksPage } from '../src/portal/howitworks.ts';
-import { renderRoundsPage } from '../src/portal/rounds.ts';
+import { renderRoundsPage, renderRoundPage } from '../src/portal/rounds.ts';
+import { renderComparisonIndex, renderComparisonPage } from '../src/portal/comparisons.ts';
 import { renderLedgerPage, renderLedgerVerifyPage } from '../src/portal/ledger.ts';
 import { renderWhitepaper } from '../src/portal/whitepaper.ts';
 import { pageShell } from '../src/portal/theme.ts';
@@ -420,6 +421,90 @@ describe('shell + markers', () => {
     expect(html).toContain('Ada'); // displayName
     expect(html).toContain('Plant mangroves');
   });
+  it('round pages label frozen, live, and legacy allocation proof states', () => {
+    const round = {
+      id: 'r1', title: 'Proof round', description: '', sponsorIds: [],
+      matchingFund: { amount: 100, currency: 'USD' }, eligibleNeedIds: [],
+      opensAt: '2026-01-01T00:00:00Z', closesAt: '2026-01-31T00:00:00Z',
+      state: 'allocated', matchingMode: 'lr', conviction: false,
+      acceptedTokens: {}, endowment: false,
+    } as never;
+    const frozen = renderRoundPage(round, [], [], [], { status: 'frozen-recomputable' }, 'en');
+    expect(frozen).toContain('frozen + recomputable');
+    expect(frozen).toContain('/rounds/r1/allocation/verify');
+    const legacy = renderRoundPage(round, [], [], [], { status: 'legacy-unfrozen' }, 'en');
+    expect(legacy).toContain('legacy unfrozen');
+    expect(legacy).not.toContain('/rounds/r1/allocation/verify');
+  });
+
+  it('fund hub surfaces allocation proof badges for rounds and retro tallies', () => {
+    const html = renderFundPage({
+      lang: 'en',
+      rounds: [{
+        id: 'r1', title: 'Proof round', description: '', sponsorIds: [],
+        matchingFund: { amount: 100, currency: 'USD' }, eligibleNeedIds: [],
+        opensAt: '2026-01-01T00:00:00Z', closesAt: '2026-01-31T00:00:00Z',
+        state: 'allocated', matchingMode: 'lr', conviction: false,
+        acceptedTokens: {}, endowment: false,
+      }] as never,
+      donations: [], gates: new Map(), pledges: [],
+      retroRounds: [{
+        id: 'rr1', title: 'Retro proof', fund: { amount: 50, currency: 'USD' },
+        claimIds: [], badgeholderCount: 1, pointsPerBallot: 10,
+        ballotClose: '2026-02-01T00:00:00Z', state: 'tallied',
+      }] as never,
+      badgeholders: [], allocationSnapshots: [
+        { id: 'alloc-funding-round-r1' },
+        { id: 'alloc-retro-round-rr1' },
+      ] as never,
+      streams: [], yieldStreams: [], possibilities: [],
+    });
+    expect(html.match(/frozen \+ recomputable/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(html).toContain('/retro/rr1/allocation/verify');
+  });
+
+  it('impact calibration renders small-n uncertainty instead of overclaiming', () => {
+    const html = renderImpactPage({
+      lang: 'en', metrics: {}, checks: [], nodes: [], sources: [],
+      claims: [], attestations: [], releases: [], slices: {},
+      verify: { ok: true, events: 0 }, events: [], possibilities: [],
+      evaluation: {
+        questions: 2, resolvedQuestions: 1, invalidQuestions: 0,
+        comparisonSets: 1, computedComparisons: 1, capacityGaps: 0, vectorScores: 2,
+        score: {
+          id: 'latest', spec: 'springforth.forecast-score/v1',
+          inputHash: 'i', outputHash: 'o', computedAt: '2026-01-01T00:00:00Z',
+          result: { surfaces: [{ surface: 'manual', n: 1, meanBrier: 0.04, meanLogScore: 0.2, calibrationClaim: 'suppressed-small-n' }] },
+        } as never,
+      },
+    });
+    expect(html).toContain('id="calibration"');
+    expect(html).toContain('small n — suppressed');
+    expect(html).toContain('not welfare impact');
+  });
+
+  it('comparison pages render partial tiers and never imply within-tier order', () => {
+    const set = {
+      id: 'cs1', title: 'Evidence fixture', purpose: 'test', context: '',
+      state: 'computed', subjects: [
+        { key: 'a', kind: 'possibility', aliases: ['org/a'], label: 'Alpha' },
+        { key: 'b', kind: 'possibility', aliases: [], label: 'Beta' },
+      ], algorithm: 'partial-bt/v1', createdAt: '2026-01-01T00:00:00Z',
+    } as never;
+    const result = {
+      id: 'cmpres-cs1', setId: 'cs1', spec: 'springforth.comparison-result/v1',
+      inputHash: 'i', outputHash: 'o', input: {}, sensitivity: {},
+      computedAt: '2026-01-02T00:00:00Z',
+      result: { primary: { tiers: [{ tier: 0, subjects: ['a', 'b'], strength: 1 }], warnings: ['sparse evidence'] } },
+    } as never;
+    const html = renderComparisonPage(set, [], result, [], 'en');
+    expect(html).toContain('tier 1');
+    expect(html).toContain('order within a tier is not');
+    expect(html).toContain('sparse evidence');
+    expect(html).toContain('org/a');
+    expect(renderComparisonIndex([set], 'en')).toContain('Evidence fixture');
+  });
+
   it('ticker humanizes ledger events', () => {
     const lines = tickerLines([
       { seq: 1, at: '', actor: 'demo-a', kind: 'possibility.quorum',

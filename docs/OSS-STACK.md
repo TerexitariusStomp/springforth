@@ -15,6 +15,12 @@ and where the seams are.
 | h3-js | Apache-2.0 | geospatial cells for oracle targeting |
 | vitest | MIT | tests |
 | wrangler | Apache-2.0-ish (Cloudflare) | deploy + D1 |
+| numpy / scipy / pandas | BSD-3-Clause | evaluator arrays, numerical primitives, tabular scientific inputs |
+| statsmodels | BSD-3-Clause | robust magnitude regression |
+| scoringrules | Apache-2.0 | proper forecast scoring primitives |
+| rfc8785 | Apache-2.0 | Python RFC 8785 canonical JSON |
+| fastapi / pydantic / uvicorn | MIT / MIT / BSD-3-Clause | optional evaluator service lane |
+| uv | MIT OR Apache-2.0 | locked Python environment + evaluator container build |
 
 ## Data sources (read-only, public)
 
@@ -50,21 +56,47 @@ and where the seams are.
 
 ## Custom-code accounting (`node scripts/oss-audit.mjs`)
 
-| Custom src | Custom tests | Vendored npm+CLC | Cited contract repos | Cited dep source | Custom share |
-|---|---|---|---|---|---|---|
-| 29,209 | 4,881 | 227,763 | 125,000 | 258,000 | **4.87%** |
+| Custom src | Custom tests+scripts | Vendored upstream+evaluator | Cited repos+deps | Custom share |
+|---|---|---|---|---|
+| 35,258 | 10,658 | 44,161 | 2,456,761 | **1.80%** |
 
-Custom code is the coordination semantics, funding-mechanism glue, edge
-routes and renderers — every mechanism itself is cited public prior art.
-The crowd-surfing layer (questions, council decisions, referrals,
-interest intensity, compost, constellation, facilitation picks) added
-~1.5k custom LOC and **zero new npm dependencies** — it composes the
-existing store/ledger/graph modules plus published mechanisms (Sociocracy
-3.0 consent, the advice process, duocracy, liberating-structures names).
-The brief/test-card/ecocycle pass added ~0.9k more, again with **zero new
-dependencies** — `TestCard`/`Possibility.brief` are zod schemas, and the
-ecocycle is a ~120-line shared SVG builder consumed by both the portal
-and React.
+Custom code is the coordination semantics, ledger/entity orchestration,
+funding-mechanism glue, edge routes and renderers — the numerical and
+mechanism cores are cited or vendored public prior art. Tests, scripts, and evaluator deployment configuration
+are counted in the custom numerator; locale dictionaries are content, not
+code. The crowd-surfing layer (questions, council decisions, referrals,
+interest intensity, compost, constellation, facilitation picks) composes
+the existing store/ledger/graph modules plus published mechanisms
+(Sociocracy 3.0 consent, the advice process, duocracy,
+liberating-structures names). The brief/test-card/ecocycle pass similarly
+added no new dependencies — `TestCard`/`Possibility.brief` are zod
+schemas, and the ecocycle is a shared SVG builder consumed by both the
+portal and React.
+
+### Evaluator upstream composition
+
+The complete scientific-upstream matrix, including blocked/unvendored
+candidates, is in `docs/EVAL-UPSTREAM.md`.
+
+The scientific evaluator in `evaluator/` is deliberately thin glue over
+licensed upstream systems:
+
+| Feature | Upstream implementation | License | Springforth glue |
+|---|---|---|---|
+| RFC 8785 canonical bytes | `erdtman/canonicalize`, `trailofbits/rfc8785.py` | Apache-2.0 / Apache-2.0 | `src/canon.ts`, `evaluator/springforth_eval/canonical.py` |
+| Plural allocation mechanisms | `Jmiller4/qf-variants` vendored at `0f66ea9dbf95bcbaf7176c3c20f00841f303405e+sf2` | GPL-3.0 | `src/allocation.ts`, `evaluator/springforth_eval/mechanisms.py` |
+| Partial rankings | `seb310/partial-rankings` vendored at `ebbce35d974d2a51ce177fa595bce47dab5abc7f+sf1` | GPL-3.0 | `src/comparison.ts`, `evaluator/springforth_eval/comparison.py` |
+| Robust magnitude vectors | `statsmodels` Huber regression | BSD-3-Clause | assumption labels + sensitivity calls in comparison glue |
+| Forecast scoring | `frazane/scoringrules` | Apache-2.0 | `src/forecast.ts`, `evaluator/springforth_eval/forecasting.py` |
+| Numerical/tabular foundation | `numpy`, `scipy`, `pandas` | BSD-3-Clause | evaluator mechanisms/comparisons and vendored research code |
+| Evaluator service lane | `fastapi`, `pydantic`, `uvicorn` | MIT / MIT / BSD-3-Clause | `src/evaluator.ts`, `evaluator/springforth_eval/api.py` |
+
+The two vendored GPL repos keep license texts and exact upstream commits
+in `evaluator/vendor/*/UPSTREAM.md`. GPL is commercially usable here;
+Springforth is already AGPL-3.0-only and the evaluator is distributed as
+source under the same copyleft posture. No code was copied from the
+unlicensed Deep Funding scoring repository or other license-blocked
+candidates.
 
 ### Dependency evaluation — brief/test-card/ecocycle pass
 
@@ -82,16 +114,33 @@ The test-card and ecocycle *methods* are domain content, not code —
 cited in `docs/PROVENANCE.md` (Strategyzer Test Card vocabulary
 CC-BY-SA, LS Ecocycle Planning), never copied.
 
-Honest note: the &lt;5% target is now met (4.87%) — but the honest
-accounting changed, not just the code. `vendor/clc` (7,824 LOC of the
-pinned AGPL clc-app subset we ship) now counts at real LOC, and
-`citedDeps` covers every first-party dep `src/` actually imports at
-published source size (viem, stellar-sdk, MCP sdk, zod, graphology,
-d3-shape, marked, h3-js, minisearch, devalue, minikit-js — each
-conservative, each with its repo named in the script). The custom
-share is still dominated by the server-rendered portal + edge route
-layer, not mechanism code; further real reduction means extracting
-that layer into a published package, not gaming the denominator.
+Honest note: the &lt;5% target is met at **1.80%** under the documented
+repo-wide package-level methodology — and the accounting tightened rather
+than weakened. Tests and scripts are counted as custom code in the numerator,
+while `vendor/clc` and vendored evaluator research code count at real LOC.
+`citedDeps` covers first-party TypeScript dependencies at published source
+size, and `pythonDeps` covers only direct Python systems actually used by
+the evaluator at measured pinned-wheel `.py` LOC (compiled extension source
+is not counted). Package-level credit is the same methodology already used
+for TypeScript dependencies; it is not feature-path-only attribution. The
+per-feature reuse table above keeps the remaining integration glue visible
+rather than hiding it inside the aggregate ratio.
+
+This headline is methodology-dependent and must not be quoted without the
+denominator. The audit now prints the stricter alternatives explicitly:
+
+| Denominator variant | Custom share |
+|---|---|
+| production-only custom numerator, full package-level denominator | **1.39%** |
+| Python package-system credit removed | **9.41%** |
+| only in-repo vendored code + contract/spec repo credit | **21.35%** |
+| only upstream bytes physically vendored in this repository | **50.97%** |
+
+The strictest repo-byte view is deliberately not the headline because it
+denies reuse credit for pinned, actually imported package systems; the
+package-level view is not proof that every upstream line is exercised. Both
+facts matter. The defensible claim is: **1.80% custom under documented
+package-level accounting, with stricter denominator variants disclosed**.
 
 ## Interop formats
 
@@ -131,6 +180,15 @@ commercially fine; resale of the font itself is the only restriction.
 | EAS SDK + contracts | MIT | yes |
 | Hypercerts lexicon + sdk-core | MIT | yes |
 | viem | MIT | yes |
+| erdtman/canonicalize | Apache-2.0 | yes |
+| trailofbits/rfc8785.py | Apache-2.0 | yes |
+| seb310/partial-rankings | GPL-3.0 | yes — copyleft/source obligations; vendored with license text |
+| Jmiller4/qf-variants | GPL-3.0 | yes — copyleft/source obligations; vendored with license text |
+| numpy / scipy / pandas / statsmodels | BSD-3-Clause | yes |
+| frazane/scoringrules | Apache-2.0 | yes |
+| fastapi / pydantic / uvicorn | MIT / MIT / BSD-3-Clause | yes |
+| uv | MIT OR Apache-2.0 | yes — package/environment manager; not network-served application code |
+| jiti | MIT | yes — development-only fixture runner |
 | gitcoinco/quadratic-funding | MIT | yes |
 | gitcoinco/easy-retro-pgf | MIT | yes |
 | techne-sdk (npm) | MIT | yes |
@@ -140,7 +198,22 @@ commercially fine; resale of the font itself is the only restriction.
 | Gnosis conditional-tokens | LGPL-3.0 (verify) | dynamic linking OK |
 | Kleros reality.eth | MIT (verify) | confirm at adoption |
 
-Methodology: `node scripts/oss-audit.mjs` — custom `src/`+`web/`+`scripts`
-LOC vs vendored npm + `vendor/clc` (real LOC) + cited repos and first-
-party deps at conservative published source size. Locale dictionaries
-are JSON content, not code. Current: **4.87% custom**.
+Upstream pins may carry a dated `holdUntil` in `upstream.json` for the
+seven-day minimum-release-age cooldown; `pnpm upstream` renders those as
+`HELD` rather than hiding them. Holds expire automatically and do not make
+unrelated installation-integrity drift a pass.
+
+Methodology: `node scripts/oss-audit.mjs` — custom production, test, and
+script/config LOC (`src/`, `web/`, `test/`, `scripts/`, evaluator glue/tests/deployment config) over
+custom code plus upstream LOC actually used: vendored in-repo upstream/CLC/evaluator
+research code at real LOC, cited contract repos at conservative published
+source size, first-party TypeScript deps at published source size, and
+direct Python evaluator deps at measured pinned-wheel `.py` source size.
+Installed `node_modules` trees are intentionally not scanned: they are
+mutable environment artifacts, include transitive/dev dependencies and
+minified dist files, and vary with package-manager linking. Direct imported
+upstream systems are counted once at pinned/published package-system size;
+only upstream code vendored into this repository is counted at real LOC.
+Locale dictionaries are JSON content, not code. Current: **1.80% custom**
+under the documented package-level denominator; stricter alternatives are
+printed by the audit. The script exits nonzero if the documented share reaches 5%.

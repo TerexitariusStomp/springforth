@@ -156,7 +156,7 @@ describe('ops export', () => {
 
   it('manifest carries revision and build stamp', () => {
     const { manifest } = buildOpsExport({ ...fixture(), build: 'd0f6bf3' });
-    expect(manifest.revision).toBe('v1.7');
+    expect(manifest.revision).toBe('v1.8');
     expect(manifest.build).toBe('d0f6bf3');
     expect(buildOpsExport(fixture()).manifest.build).toBeNull();
   });
@@ -468,4 +468,78 @@ describe('ops export', () => {
     const f = buildOpsExport(i).manifest.funnel as Record<string, number>;
     expect(f.cancelled).toBe(1);
   });
+
+
+  it('v1.8: emits allocation/forecast/comparison records with pseudonymized evaluator projections', () => {
+    const i = fixture();
+    i.allocationSnapshots = [{
+      id: 'alloc-funding-round-r-1', subjectKind: 'funding-round', subjectId: 'r-1',
+      spec: 'springforth.allocation-snapshot/v1',
+      cut: { seq: 42, ledgerHead: 'f'.repeat(64), at: T },
+      mechanism: 'lr', inputHash: 'a'.repeat(64), paramsHash: 'b'.repeat(64),
+      outputHash: 'c'.repeat(64), sensitivityHash: 'd'.repeat(64),
+      counterfactualsHash: 'e'.repeat(64), createdAt: T,
+    }];
+    i.forecastQuestions = [{
+      id: 'fq-1', possibilityId: 'poss-a', resolutionStatement: 'completed by cutoff',
+      policyId: 'springforth.attested-completion/v1', cutoff: '2026-10-25T00:00:00.000Z',
+      minAttesters: 3, disputeGraceHours: 72,
+      predictorPolicy: { mode: 'allowlist', members: ['alice', 'carol'], minValue: 1 }, state: 'resolved',
+      resolution: { outcome: 'yes', resolvedAt: '2026-10-28T00:00:00.000Z', positiveAttesters: [], negativeAttesters: [], openDisputeIds: [], basisHash: 'a'.repeat(64) },
+      createdAt: T,
+    }];
+    i.forecasts = [{
+      id: 'fc-fq-1-alice-x', questionId: 'fq-1', possibilityId: 'poss-a', surface: 'manual',
+      source: '', predictor: 'alice', probability: 0.7, filedAt: '2026-10-22T00:00:00.000Z',
+      evidenceRef: 'https://example.test/evidence', liquidity: 10,
+    }];
+    i.forecastFreezes = [{
+      id: 'ff-1', questionId: 'fq-1', forecastId: 'fc-fq-1-alice-x', possibilityId: 'poss-a',
+      surface: 'manual', source: '', predictor: 'alice', probability: 0.7,
+      filedAt: '2026-10-22T00:00:00.000Z', frozenAt: '2026-10-22T01:00:00.000Z', quorumAt: '2026-10-22T00:00:00.000Z',
+    }];
+    i.forecastScores = [{
+      id: 'latest', spec: 'springforth.forecast-score/v1', inputHash: 'a'.repeat(64), outputHash: 'b'.repeat(64),
+      result: { algorithm: 'forecast-score/v1', scores: [{ questionId: 'fq-1', forecastId: 'fc-fq-1-alice-x', predictor: 'alice', brier: 0.09 }], questions: [{ questionId: 'fq-1', scoredForecasts: 1 }] },
+      computedAt: T,
+    }];
+    i.comparisonSets = [{
+      id: 'cmpset-1', title: 'repos', purpose: 'test', context: '', state: 'computed',
+      subjects: [{ key: 'a', kind: 'repo', label: 'A', aliases: [] }, { key: 'b', kind: 'repo', label: 'B', aliases: [] }],
+      algorithm: 'partial-bt/v1', jurorPolicy: { mode: 'allowlist', members: ['juror-one'], minValue: 1 },
+      resultInputHash: 'a'.repeat(64), resultOutputHash: 'b'.repeat(64), createdAt: T,
+    }];
+    i.comparisons = [{
+      id: 'cmp-1', setId: 'cmpset-1', juror: 'juror-one', a: 'a', b: 'b', winner: 'a', magnitude: 2,
+      rationale: 'clearly better', note: '', at: T,
+    }];
+    i.comparisonResults = [{
+      id: 'cmpres-cmpset-1', setId: 'cmpset-1', spec: 'springforth.comparison-result/v1',
+      inputHash: 'a'.repeat(64), outputHash: 'b'.repeat(64), input: {},
+      result: { primary: { tiers: [{ tier: 0, subjects: ['a'] }], diagnostics: { comparisonCount: 1 }, objective: { dl: 1 } } },
+      computedAt: T,
+    }];
+    i.vectorScores = [{
+      id: 'vs-1', setId: 'cmpset-1', label: 'manual', mechanism: 'manual', submitter: 'alice',
+      vector: { a: 1, b: 0 }, vectorHash: 'a'.repeat(64), inputHash: 'b'.repeat(64), outputHash: 'c'.repeat(64),
+      result: { directionalAgreement: 1, inversions: { count: 0, rate: 0, examples: [] } }, at: T,
+    }];
+    const { body } = buildOpsExport(i);
+    const lines = linesOf(body);
+    for (const type of ['allocation_snapshot', 'forecast_question', 'forecast', 'forecast_freeze',
+      'forecast_score', 'comparison_set', 'comparison', 'comparison_result', 'vector_score'])
+      expect(lines.some((l) => l.type === type), `record type ${type}`).toBe(true);
+    const score = lines.find((l) => l.type === 'forecast_score')!;
+    expect(JSON.stringify(score.result)).not.toContain('alice');
+    expect(JSON.stringify(score.result)).not.toContain('fc-fq-1-alice-x');
+    expect(JSON.stringify(score.result)).not.toContain('fq-1');
+    expect((score.result as { questions: { questionId: string }[] }).questions[0]!.questionId).toMatch(/^x_/);
+    const question = lines.find((l) => l.type === 'forecast_question')!;
+    expect((question.predictorPolicy as { members: string[] }).members[0]).toMatch(/^a_/);
+    const comparisonSet = lines.find((l) => l.type === 'comparison_set')!;
+    expect((comparisonSet.jurorPolicy as { members: string[] }).members[0]).toMatch(/^a_/);
+    expect(body).not.toContain('juror-one');
+    expect(lines.find((l) => l.type === 'comparison')!.rationaleHash).toBe(sha('clearly better'));
+  });
+
 });

@@ -1,7 +1,7 @@
 // /fund — the money hub. Sections: open rounds (quadratic matching +
 // demand gates), dominant-assurance pledges, retroactive rounds,
 // recurring/yield streams, and the permanent endowment.
-import type { DemandGate, Donation, FundingRound, Pledge, RetroRound } from '../core';
+import type { AllocationSnapshot, DemandGate, Donation, FundingRound, Pledge, RetroRound } from '../core';
 import { pageShell } from './theme.ts';
 import { t, type Lang } from './i18n.ts';
 import {
@@ -36,6 +36,7 @@ export interface FundPageInput {
   pledges: Pledge[];
   retroRounds: RetroRound[];
   badgeholders: string[];
+  allocationSnapshots?: AllocationSnapshot[];
   streams: StreamRow[];
   yieldStreams: YieldRow[];
   // id → card title, for human pledge targets
@@ -52,6 +53,13 @@ export function renderFundPage(o: FundPageInput): string {
   const totals = [...byCur.entries()]
     .map(([c, a]) => `${esc(c)} ${MONEY.format(a)}`).join(' · ');
   const open = o.rounds.filter((r) => !r.endowment);
+  const allocationSnapshotIds = new Set((o.allocationSnapshots ?? []).map((s) => s.id));
+  const proofBadgeFor = (kind: 'funding-round' | 'retro-round', id: string, state: string) => {
+    if (state === 'open') return `<span class="badge blue">${esc(t(lang, 'detail.round.proof.live'))}</span>`;
+    return allocationSnapshotIds.has(`alloc-${kind}-${id}`)
+      ? `<span class="badge lime">${esc(t(lang, 'detail.round.proof.frozen'))}</span>`
+      : `<span class="badge gold">${esc(t(lang, 'detail.round.proof.legacy'))}</span>`;
+  };
   const roundCards = open.map((r) => {
     const g = o.gates.get(r.id);
     const gate = g?.gated
@@ -64,6 +72,7 @@ export function renderFundPage(o: FundPageInput): string {
     return `<div class="card">
 <h3><a href="/rounds/${esc(r.id)}" style="color:inherit;text-decoration:none">${esc(r.title)}</a></h3>
 <p><span class="badge">${esc(t(lang, `status.${r.state}`))}</span>
+${proofBadgeFor('funding-round', r.id, r.state)}
 <span class="badge">${esc(r.matchingFund.currency)} ${MONEY.format(r.matchingFund.amount)}</span>
 <span class="badge">${r.eligibleNeedIds.length} ${esc(t(lang, 'col.needs').toLowerCase())}</span>
 ${r.trustEpoch != null ? `<a class="badge" style="text-decoration:none" href="/trust/epochs/${r.trustEpoch}">${esc(t(lang, 'hub.community.trust.epoch'))} #${r.trustEpoch}</a>` : ''}
@@ -96,9 +105,11 @@ ${howItWorks(lang, 'how.fund.pledges', 's5')}`
 <td>${r.claimIds?.length ?? 0}</td>
 <td class="muted">${esc(r.ballotClose.slice(0, 10))}</td>
 <td><span class="badge">${esc(t(lang, `status.${r.state}`))}</span></td>
+<td>${proofBadgeFor('retro-round', r.id, r.state)}${allocationSnapshotIds.has(`alloc-retro-round-${r.id}`)
+  ? ` <a href="/retro/${esc(r.id)}/allocation/verify">${esc(t(lang, 'detail.round.proof.verify'))}</a>` : ''}</td>
 </tr>`).join('\n');
   const retroBody = `
-${retroRows ? `<table><tr><th scope="col">${esc(t(lang, 'col.round'))}</th><th scope="col">${esc(t(lang, 'col.fund'))}</th><th scope="col">${esc(t(lang, 'col.claims'))}</th><th scope="col">${esc(t(lang, 'col.ballotClose'))}</th><th scope="col">${esc(t(lang, 'col.state'))}</th></tr>${retroRows}</table>`
+${retroRows ? `<table><tr><th scope="col">${esc(t(lang, 'col.round'))}</th><th scope="col">${esc(t(lang, 'col.fund'))}</th><th scope="col">${esc(t(lang, 'col.claims'))}</th><th scope="col">${esc(t(lang, 'col.ballotClose'))}</th><th scope="col">${esc(t(lang, 'col.state'))}</th><th scope="col">${esc(t(lang, 'detail.round.proof.title'))}</th></tr>${retroRows}</table>`
     : emptyState(t(lang, 'hub.fund.retro.none'))}
 ${o.badgeholders.length ? `<p class="muted"><strong>${esc(t(lang, 'hub.fund.retro.badgeholders'))}:</strong> ${o.badgeholders.map((b) => `<a href="/actors/${esc(b)}">${displayName(b)}</a>`).join(' · ')}</p>` : ''}
 ${howItWorks(lang, 'how.fund.retro', 's5')}`;

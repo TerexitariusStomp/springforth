@@ -9,10 +9,10 @@ import { resolve } from "node:path";
 
 const root = resolve(new URL("..", import.meta.url).pathname);
 const artifactsDir = resolve(root, ".styleseed/artifacts");
-const checker = resolve(root, ".devin/skills/ss-score/scripts/styleseed-check.mjs");
+const checker = resolve(root, ".agents/skills/styleseed/workflows/ss-score/scripts/styleseed-check.mjs");
 
 if (!existsSync(checker)) {
-  console.error("styleseed-check.mjs not found — skills not vendored at .devin/skills/ss-score/");
+  console.error("styleseed-check.mjs not found — unified StyleSeed skill not installed at .agents/skills/styleseed/");
   process.exit(2);
 }
 

@@ -31,7 +31,7 @@
 
 ## Frontend design gate (StyleSeed)
 
-The portal uses the vendored StyleSeed suite in `.devin/skills/` (upstream: bitjaru/styleseed, MIT — see `.devin/skills/PROVENANCE.md`). Design lock: `STYLESEED.md`. Artifact registry: `.styleseed/`.
+The portal uses the vendored unified StyleSeed skill in `.agents/skills/styleseed/` (upstream: bitjaru/styleseed, MIT — see `.devin/skills/PROVENANCE.md`). The retired split `ss-*` registration layout is archived under `.devin/skills/styleseed-backups/` and is not active. Design lock: `STYLESEED.md`. Artifact registry: `.styleseed/`.
 
 Before shipping frontend changes:
 
@@ -40,7 +40,7 @@ pnpm check                        # typecheck + vitest + design:check — same a
 pnpm a11y:check                   # axe vs the LIVE site — run after deploy to catch regressions
 ```
 
-CI (`.github/workflows/ci.yml`) runs typecheck, vitest, design:check, web:typecheck, web:build on every push/PR.
+CI (`.github/workflows/ci.yml`) runs evaluator lock/pytest/ruff, typecheck, vitest, design:check, the offline v1.8 export fixture, web:typecheck, and web:build on every push/PR.
 
 Golden rules (StyleSeed core invariants — apply to all UI work):
 
@@ -87,6 +87,9 @@ Slop-detect (`slop <url> --json`, globally installed) is a supplementary anti-ge
 - `pnpm a11y:check` runs axe-core through Playwright at 1440×900 and 390×844 against every hub, landing, Learn pages, and `/docs`; zero serious/critical violations is the gate.
 
 ## Testing
+
+- Evaluator Python gate: `cd evaluator && uv lock --check && uv run pytest -q && uv run ruff check springforth_eval tests`
+- Offline evaluator/export proof: `pnpm verify:v18-fixture`; deployment smoke/runbook: `docs/EVALUATOR-DEPLOYMENT.md`
 
 - `pnpm test` — vitest across `test/`; `pnpm typecheck` — single tsc pass over `src/`+`test/`.
 - Portal render smoke tests assert judge-critical markers (status pills, value blocks, gate badges, endowment) — keep them green.

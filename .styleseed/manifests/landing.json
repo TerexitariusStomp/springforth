@@ -2,7 +2,7 @@
   "schemaVersion": 2,
   "artifactId": "landing",
   "engineVersion": "5.0.0",
-  "engineRevision": "sha256:101258147c3c950ad2e65971ebb5a5cfc41753cf0ba3d4a199ba9ec8ba773f2e",
+  "engineRevision": "sha256:66e6dba043f3f406049faf55a43f2ff11b099d9f4073fb16eddb3607b2aba1e8",
   "distributionIntegrity": "verified",
   "selection": {
     "agent": "codex",
@@ -24,6 +24,7 @@
       "harmony": "adjacent",
       "temperature": "warm"
     },
+    "tokenCanon": null,
     "profile": "none"
   },
   "inputs": [
@@ -90,13 +91,19 @@
       "bytes": 2263
     },
     {
+      "id": "rules",
+      "path": "catalog:rules",
+      "sha256": "sha256:1ecb58e0716d948d7ffa8a98f852ba9f09d1c2ac11a3001916efbc916b94988b",
+      "bytes": 5862
+    },
+    {
       "id": "craft",
       "path": "catalog:craft",
       "sha256": "sha256:cf337a06f68960ee01e99fa734da2955fe67db990e7cda3fb1d2729acd0bd1bd",
       "bytes": 4870
     }
   ],
-  "methodHash": "sha256:b33bb51065f3847fce073260a69c20f1271f7f0cc2cd56eaeeb04a5ea40234ef",
+  "methodHash": "sha256:f1516ba4eb99e63be4355f7bba5030d9a48025edf7c9ff2f8f2092f138cf4b74",
   "validationHash": "sha256:620e03fda32ee5e51bad63d0e8420a073a555e17816f3837da79249ffd8ab008",
   "validationSlices": {
     "target": "sha256:fd89b3b7c61fa08e9a1055ecd5c5678651b23752e9a5d07d80a2fb7f5ac1ae14",
@@ -109,15 +116,15 @@
   "bundle": {
     "kind": "bundle",
     "path": ".styleseed/bundles/landing.md",
-    "sha256": "sha256:9b8b4f9ddbc982ee952bf235d63d226a88311e209e99acbf2bf61a9bb77e7ccc",
-    "bytes": 23641
+    "sha256": "sha256:bf9d2410ce3c401dc344cea9b679cb3a2db144d7d838668f8c626bd5dc91f436",
+    "bytes": 29510
   },
   "outputs": [
     {
       "kind": "bundle",
       "path": ".styleseed/bundles/landing.md",
-      "sha256": "sha256:9b8b4f9ddbc982ee952bf235d63d226a88311e209e99acbf2bf61a9bb77e7ccc",
-      "bytes": 23641
+      "sha256": "sha256:bf9d2410ce3c401dc344cea9b679cb3a2db144d7d838668f8c626bd5dc91f436",
+      "bytes": 29510
     },
     {
       "kind": "palette-json",

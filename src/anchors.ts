@@ -26,11 +26,21 @@ interface AnchorEnv { DB: D1Database }
 // receipt refreshes the stored bytes, and malformed/wrong-commitment
 // responses leave the prior receipt untouched — an empty body can never
 // mark an anchor attested (2026-11 DizAstraDex finding).
-export async function upgradePendingAnchors(env: AnchorEnv): Promise<number> {
+export async function upgradePendingAnchors(env: AnchorEnv,
+  opts?: { budget?: number }): Promise<number> {
   let upgraded = 0;
   const anchors = await list<AnchorRow>(env.DB, 'anchor');
-  for (const a of anchors) {
-    if (a.status !== 'pending') continue;
+  const pending = anchors.filter((a) => a.status === 'pending');
+  if (!pending.length) return 0;
+  const budget = opts?.budget ?? 10;
+  const cursor = await get<{ index?: number }>(env.DB, 'anchor-state', 'upgrade-cursor')
+    .catch(() => null);
+  const start = (cursor?.index ?? 0) % pending.length;
+  await put(env.DB, 'anchor-state', 'upgrade-cursor', {
+    index: (start + budget) % pending.length, at: new Date().toISOString(),
+  }).catch(() => undefined);
+  const ordered = [...pending.slice(start), ...pending.slice(0, start)];
+  for (const a of ordered.slice(0, budget)) {
     const up = await otsPollUpgrade(a.calendar, a.hash);
     if (up.state === 'attested') {
       a.receipt = up.receipt;

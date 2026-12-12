@@ -139,6 +139,24 @@ describe('upgradePendingAnchors', () => {
     expect(a!.status).toBe('pending');
     expect(a!.receipt).toBe('QUJD');
   });
+  it('bounds calendar polling and rotates the pending cursor', async () => {
+    const db = makeDb();
+    for (let i = 0; i < 12; i++) {
+      await putAnchor(db, {
+        id: `anchor-${i}-alice`, seq: i, hash: DIGEST,
+        calendar: `https://${CALS[0]}`, receipt: 'QUJD',
+        status: 'pending', submittedAt: '2026-11-01T00:00:00.000Z',
+      });
+    }
+    let polls = 0;
+    stubFetch(async () => { polls++; return new Response('pending', { status: 404 }); });
+    expect(await upgradePendingAnchors(env(db))).toBe(0);
+    expect(polls).toBe(10);
+    const cursor = await db.prepare(
+      "SELECT json FROM entities WHERE kind='anchor-state' AND id='upgrade-cursor'",
+    ).first<{ json: string }>();
+    expect(JSON.parse(String(cursor?.json)).index).toBe(10);
+  });
 });
 
 describe('maybeAnchorLedgerHead retries', () => {

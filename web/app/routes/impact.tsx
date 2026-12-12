@@ -191,7 +191,7 @@ export default function Impact({ loaderData }: Route.ComponentProps) {
 						)}
 					</HubSection>
 
-					<HubSection id="evidence" kicker={t("hub.impact.evidence.k")} title={t("hub.impact.evidence.t")} count={o.checks.length} lede={t("hub.impact.evidence.lede")}>
+					<HubSection id="evidence" kicker={t("hub.impact.evidence.k")} title={t("hub.impact.evidence.t")} count={o.checkCount ?? o.checks.length} lede={t("hub.impact.evidence.lede")}>
 						{latest.length > 0 ? (
 							<div tabIndex={0} role="region" aria-label={`${t("hub.impact.evidence.t")} — ${t("a11y.tableScroll")}`} className="overflow-x-auto">
 								<table className={tableCls}>

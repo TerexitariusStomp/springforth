@@ -59,7 +59,8 @@ export interface Snapshot { nodeId: string; key?: string; source: string; value:
 // mapped back by needNodeId). Shared by the deck and /metrics.
 export async function fundingMaps(env: Env) {
   const [dons, rnds, pledges, nodes] = (await listWhereBatch(env.DB, [
-    { kind: 'donation' }, { kind: 'round' }, { kind: 'pledge' }, { kind: 'plannode' },
+    { kind: 'donation' }, { kind: 'round' }, { kind: 'pledge' },
+    { kind: 'plannode', where: "json_extract(json,'$.possibilityId') IS NOT NULL" },
   ])) as [Donation[], FundingRound[], Pledge[], PlanNode[]];
   const matchByNeed = new Map<string, { needNodeId: string; amount: number; currency: string }>();
   const needPoss = new Map(nodes.filter((n) => n.possibilityId != null)
@@ -154,7 +155,8 @@ export async function loadMetrics(env: Env) {
   const [baseRows, funding] = await Promise.all([
     listWhereBatch(env.DB, [
       { kind: 'possibility' }, { kind: 'participation' }, { kind: 'appreciation' },
-      { kind: 'overlap' }, { kind: 'plannode' },
+      { kind: 'overlap' },
+      { kind: 'plannode', where: "json_extract(json,'$.possibilityId') IS NOT NULL" },
     ]),
     fundingMaps(env),
   ]);
@@ -175,12 +177,17 @@ export async function loadMetrics(env: Env) {
   const completedApps = apps.filter((a) => a.possibilityId && completedIds.has(a.possibilityId)).length;
   const first = Math.min(...statuses.map((x) => Date.parse(x.p.createdAt)), now);
   const weeks = Math.max(1, (now - first) / (7 * 86_400_000));
-  const metricRows = await listWhereBatch(env.DB, [
+  const voucherCountQuery = env.DB.prepare(
+    "SELECT COUNT(*) AS n FROM entities WHERE kind='voucher' AND json_extract(json,'$.source')='clc'",
+  ).first<{ n: number }>();
+  const [metricRows, voucherCountRow] = await Promise.all([
+    listWhereBatch(env.DB, [
     { kind: 'pass' }, { kind: 'question' }, { kind: 'decision' }, { kind: 'referral' },
     { kind: 'interest' }, { kind: 'test' }, { kind: 'council-seat' },
-    // CLC lane — filtered reads, projections only (source:'clc').
+    // CLC lane — filtered reads, projections only (source:'clc'). The voucher
+    // mirror can be thousands of rows; only its count is displayed, so SQL
+    // counts it instead of paying JSON.parse for every row inside the Worker.
     { kind: 'commitment-pool', where: "json_extract(json,'$.source')='clc'" },
-    { kind: 'voucher', where: "json_extract(json,'$.source')='clc'" },
     { kind: 'clc-track' },
     { kind: 'pool-exchange', where: "json_extract(json,'$.source')='clc'" },
     // Self-reported coordination hours — the leverage denominator.
@@ -194,15 +201,19 @@ export async function loadMetrics(env: Env) {
     // Reads reused below for evidence coverage and the delivery funnel;
     // keeping them in this one batch is what lets /impact fit the free-plan
     // subrequest ceiling through the cross-account D1 proxy.
-    { kind: 'oracle-check' }, { kind: 'pledge' }, { kind: 'advance' }, { kind: 'disruption' },
+    { kind: 'oracle-check', where: "json_extract(json,'$.nodeId') IN (SELECT id FROM entities WHERE kind='plannode' AND json_extract(json,'$.possibilityId') IS NOT NULL)" },
+    { kind: 'pledge' }, { kind: 'advance' }, { kind: 'disruption' },
+    ]),
+    voucherCountQuery,
   ]);
+  const clcVoucherCount = Number(voucherCountRow?.n ?? 0);
   const [passes, questions, decisions, referrals, interests, tests, seats,
-    clcPools, clcVouchers, clcTracks, clcExchanges, efforts,
+    clcPools, clcTracks, clcExchanges, efforts,
     outcomes, exposures, interventions,
     metricAtts, metricClaims, metricDisputes,
     checks, pledges, advances, disruptions] = metricRows as [
     Pass[], Question[], CouncilDecision[], Referral[], Interest[], TestCard[], CouncilSeat[],
-    CommitmentPool[], Voucher[], { id: string; status: string }[], PoolExchange[],
+    CommitmentPool[], { id: string; status: string }[], PoolExchange[],
     CoordinationEffort[], OutcomeReport[], Exposure[], Intervention[],
     Attestation[], ImpactClaim[], Dispute[], OracleCheck[], Pledge[], Advance[], Disruption[],
   ];
@@ -299,7 +310,7 @@ export async function loadMetrics(env: Env) {
     clc: {
       pools: clcPools.length,
       activePools: clcPools.filter((p) => p.state === 'open').length,
-      vouchers: clcVouchers.length,
+      vouchers: clcVoucherCount,
       trackedTx: clcTracks.length,
       confirmedTx: clcTracks.filter((t) => t.status === 'confirmed').length,
       exchanges: clcExchanges.length,
@@ -658,14 +669,47 @@ export async function loadDatasets(env: Env) {
   return { releases, available };
 }
 
-// Source registry rows — provenance + configured/lastFetch status.
-export async function loadSources(env: Env) {
-  const snapshots = await list<Snapshot & { latest?: { at: string } }>(env.DB, 'oracle-snapshot');
-  return SOURCES.map((s) => ({
+const sourceRows = (env: Env, snapshots: (Snapshot & { latest?: { at: string } })[]) =>
+  SOURCES.map((s) => ({
     ...s,
     configured: s.needs ? !!env[s.needs as 'OPENAQ_API_KEY'] : true,
     lastFetch: snapshots.filter((x) => x.source === s.source).at(-1)?.latest?.at ?? null,
   }));
+
+// Source registry rows — provenance + configured/lastFetch status.
+export async function loadSources(env: Env) {
+  const snapshots = await list<Snapshot & { latest?: { at: string } }>(env.DB, 'oracle-snapshot');
+  return sourceRows(env, snapshots);
+}
+
+// Impact-hub evidence summary. The page renders only the latest twenty
+// readings, so shipping/parsing all ~800 checks on a cold render needlessly
+// blows the free-plan CPU budget. SQL performs the ordering/counting; the
+// exact total travels separately as checkCount.
+export async function loadEvidenceSummary(env: Env, limit = 20) {
+  const rs = await env.DB.batch([
+    env.DB.prepare("SELECT COUNT(*) AS n FROM entities WHERE kind='oracle-check'"),
+    env.DB.prepare(
+      "SELECT json FROM entities WHERE kind='oracle-check' ORDER BY json_extract(json,'$.at') DESC, id DESC LIMIT ?",
+    ).bind(limit),
+    env.DB.prepare("SELECT json FROM entities WHERE kind='oracle-snapshot' ORDER BY id"),
+  ]);
+  const countRow = (rs[0]?.results?.[0] ?? null) as { n?: number } | null;
+  const checks = (((rs[1] as { results?: { json?: unknown }[] } | undefined)?.results ?? [])
+    .map((row) => JSON.parse(String(row.json)) as OracleCheck & { nodeId?: string }));
+  const snapshots = (((rs[2] as { results?: { json?: unknown }[] } | undefined)?.results ?? [])
+    .map((row) => JSON.parse(String(row.json)) as Snapshot & { latest?: { at: string } }));
+  const ids = [...new Set(checks.map((c) => c.nodeId).filter((x): x is string => !!x))];
+  const reads = [];
+  for (let i = 0; i < ids.length; i += 90) {
+    const slice = ids.slice(i, i + 90);
+    reads.push({ kind: 'plannode', where: `id IN (${slice.map(() => '?').join(',')})`, binds: slice });
+  }
+  const chunks = reads.length ? await listWhereBatch<PlanNode>(env.DB, reads) : [];
+  return {
+    checks, nodes: chunks.flat(), sources: sourceRows(env, snapshots),
+    checkCount: Number(countRow?.n ?? checks.length),
+  };
 }
 
 // GET /verify — open-evidence readings + their target nodes + sources.

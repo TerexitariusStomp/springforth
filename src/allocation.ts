@@ -671,8 +671,15 @@ export async function frozenFundingRowsForRounds(
   }
   if (!needsCompute.length) return out;
 
+  const eligibleIds = [...new Set(needsCompute.flatMap((r) => r.eligibleNeedIds))].sort();
+  const checkStatement = eligibleIds.length
+    ? env.DB.prepare(
+      `SELECT json FROM entities WHERE kind='oracle-check'
+       AND json_extract(json,'$.nodeId') IN (${eligibleIds.map(() => '?').join(',')}) ORDER BY id`,
+    ).bind(...eligibleIds as never[])
+    : env.DB.prepare("SELECT json FROM entities WHERE kind='oracle-check' AND 1=0");
   const rs = await env.DB.batch([
-    dbSelect(env.DB, 'oracle-check'),
+    checkStatement,
     dbSelect(env.DB, 'gov-param'),
     dbSelect(env.DB, 'actor-wallet'),
     dbSelect(env.DB, 'appreciation'),

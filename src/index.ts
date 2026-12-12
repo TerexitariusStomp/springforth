@@ -152,7 +152,7 @@ import {
   VOLUNTEER_GB, GB_PLACE, DATASET_SOURCES, fundingMaps, allocFor,
   loadMetrics, loadCommitments, loadResources, loadTrust,
   loadActorsDirectory, loadRoundsView, loadRetro, loadGovernance,
-  loadStreams, loadDatasets, loadSources, loadEvidence, loadLedgerSummary,
+  loadStreams, loadDatasets, loadSources, loadEvidence, loadEvidenceSummary, loadLedgerSummary,
   loadCardConnections,
   type Snapshot,
 } from './views.js';
@@ -1444,7 +1444,7 @@ export default {
           case 'impact': {
             const [metrics, evidence, ledger, datasets, evaluationRows]
               = await Promise.all([
-                loadMetrics(env), loadEvidence(env), loadLedgerSummary(env),
+                loadMetrics(env), loadEvidenceSummary(env), loadLedgerSummary(env),
                 loadDatasets(env),
                 // Independent entity scans go through one D1 batch: with the
                 // cross-account proxy every separate prepare is another edge
@@ -1466,7 +1466,7 @@ export default {
             return page(req, renderImpactPage, {
               lang, metrics,
               checks: evidence.checks, nodes: evidence.nodes,
-              sources: evidence.sources,
+              sources: evidence.sources, checkCount: evidence.checkCount,
               claims, attestations,
               releases: datasets.releases, slices: datasets.available,
               verify: ledger.verify, events: ledger.events,

@@ -44,6 +44,7 @@ export interface ImpactPageInput {
     valueByCurrency?: Record<string, Partial<ValueRow>>;
   } & Record<string, unknown>;
   checks: (OracleCheck & { nodeId?: string })[];
+  checkCount?: number;
   nodes: PlanNode[];
   sources: SourceRow[];
   claims: ImpactClaim[];
@@ -271,7 +272,7 @@ ${sliceList ? `<h3>${esc(t(lang, 'hub.impact.data.available'))}</h3><ul>${sliceL
     ['ecocycle', undefined, ecocycleBody, t(lang, 'hub.impact.ecocycle.lede')],
     ['value', Object.keys(vals).length, valueBody, t(lang, 'hub.impact.value.lede')],
     ['claims', o.claims.length, claimCards || emptyState(t(lang, 'hub.impact.claims.none')), t(lang, 'hub.impact.claims.lede')],
-    ['evidence', o.checks.length, evidenceBody, t(lang, 'hub.impact.evidence.lede')],
+    ['evidence', o.checkCount ?? o.checks.length, evidenceBody, t(lang, 'hub.impact.evidence.lede')],
     ['proof', undefined, proofBody, undefined],
     ['calibration', ev?.resolvedQuestions ?? 0, calibrationBody, t(lang, 'hub.impact.calibration.lede')],
     ['data', o.releases.length, dataBody, t(lang, 'hub.impact.data.lede')],

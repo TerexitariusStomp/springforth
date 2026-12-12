@@ -70,8 +70,9 @@ describe('batched entity reads', () => {
     // The /impact regression was not row volume; it was one HTTP subrequest
     // per logical read through the D1 proxy. Empty or populated, the three
     // independent read groups must stay batch-bounded even with ten open
-    // rounds — never one round-trip per entity kind or per round.
+    // rounds — never one round-trip per entity kind or per round. The one
+    // direct read is SQL counting the voucher mirror instead of parsing it.
     expect(counts.batch).toBeLessThanOrEqual(5);
-    expect(counts.all + counts.first).toBe(0);
+    expect(counts.all + counts.first).toBeLessThanOrEqual(1);
   });
 });

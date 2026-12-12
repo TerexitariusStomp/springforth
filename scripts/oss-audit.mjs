@@ -25,7 +25,7 @@ const customScripts = countLines('scripts', '-name "*.mjs" -o -name "*.ts"', '-n
   // Deployment/verification configuration is first-party glue too. It is
   // small, but hiding it because it is not TypeScript/Python would make the
   // accounting less honest rather than more useful.
-  + countLines('evaluator', '-name "Dockerfile" -o -name "compose.yaml"')
+  + countLines('evaluator', '-name "Dockerfile" -o -name "compose.yaml" -o -name "modal_app.py"')
   + countLines('evaluator/systemd', '-name "*.service"');
 // Vendored-in-repo upstream systems are counted at real LOC. Installed
 // node_modules trees are deliberately not scanned: they are mutable local
@@ -109,8 +109,8 @@ const reuseByFeature = [
   },
   {
     feature: 'evaluator service/CLI orchestration',
-    upstream: ['fastapi/pydantic/uvicorn (MIT/MIT/BSD-3-Clause)'],
-    customGlue: ['src/evaluator.ts', 'evaluator/springforth_eval/api.py', 'evaluator/springforth_eval/cli.py', 'scripts/evaluator-cli.mjs'],
+    upstream: ['fastapi/pydantic/uvicorn (MIT/MIT/BSD-3-Clause)', 'modal (Apache-2.0 deployment client)'],
+    customGlue: ['src/evaluator.ts', 'evaluator/springforth_eval/api.py', 'evaluator/springforth_eval/cli.py', 'evaluator/modal_app.py', 'scripts/evaluator-cli.mjs'],
   },
 ];
 

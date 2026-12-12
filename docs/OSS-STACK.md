@@ -21,6 +21,7 @@ and where the seams are.
 | rfc8785 | Apache-2.0 | Python RFC 8785 canonical JSON |
 | fastapi / pydantic / uvicorn | MIT / MIT / BSD-3-Clause | optional evaluator service lane |
 | uv | MIT OR Apache-2.0 | locked Python environment + evaluator container build |
+| modal | Apache-2.0 client; hosted Modal service proprietary | hosted evaluator deployment lane |
 
 ## Data sources (read-only, public)
 
@@ -58,7 +59,7 @@ and where the seams are.
 
 | Custom src | Custom tests+scripts | Vendored upstream+evaluator | Cited repos+deps | Custom share |
 |---|---|---|---|---|
-| 35,258 | 10,658 | 44,161 | 2,456,761 | **1.80%** |
+| 35,449 | 10,915 | 44,160 | 2,456,761 | **1.82%** |
 
 Custom code is the coordination semantics, ledger/entity orchestration,
 funding-mechanism glue, edge routes and renderers — the numerical and
@@ -89,7 +90,7 @@ licensed upstream systems:
 | Robust magnitude vectors | `statsmodels` Huber regression | BSD-3-Clause | assumption labels + sensitivity calls in comparison glue |
 | Forecast scoring | `frazane/scoringrules` | Apache-2.0 | `src/forecast.ts`, `evaluator/springforth_eval/forecasting.py` |
 | Numerical/tabular foundation | `numpy`, `scipy`, `pandas` | BSD-3-Clause | evaluator mechanisms/comparisons and vendored research code |
-| Evaluator service lane | `fastapi`, `pydantic`, `uvicorn` | MIT / MIT / BSD-3-Clause | `src/evaluator.ts`, `evaluator/springforth_eval/api.py` |
+| Evaluator service/deployment lane | `fastapi`, `pydantic`, `uvicorn`, `modal` | MIT / MIT / BSD-3-Clause / Apache-2.0 client | `src/evaluator.ts`, `evaluator/springforth_eval/api.py`, `evaluator/modal_app.py` |
 
 The two vendored GPL repos keep license texts and exact upstream commits
 in `evaluator/vendor/*/UPSTREAM.md`. GPL is commercially usable here;
@@ -188,6 +189,7 @@ commercially fine; resale of the font itself is the only restriction.
 | frazane/scoringrules | Apache-2.0 | yes |
 | fastapi / pydantic / uvicorn | MIT / MIT / BSD-3-Clause | yes |
 | uv | MIT OR Apache-2.0 | yes — package/environment manager; not network-served application code |
+| modal | Apache-2.0 client; hosted service proprietary | yes — commercial hosted service; client SDK Apache-2.0 |
 | jiti | MIT | yes — development-only fixture runner |
 | gitcoinco/quadratic-funding | MIT | yes |
 | gitcoinco/easy-retro-pgf | MIT | yes |

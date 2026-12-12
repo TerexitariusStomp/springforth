@@ -179,6 +179,26 @@
       "holdReason": "httpx2 2.18.1 was released 2026-12-07; keep the seven-day minimum-release-age cooldown before considering a bump"
     },
     {
+      "name": "py-modal",
+      "path": "evaluator/modal_app.py",
+      "kind": "pypi",
+      "pkg": "modal",
+      "current": "1.7.0",
+      "license": "Apache-2.0",
+      "note": "evaluator hosted-deployment client; Apache-2.0 SDK, hosted Modal service is proprietary infrastructure"
+    },
+    {
+      "name": "py-uv",
+      "path": "evaluator/Dockerfile + evaluator/modal_app.py",
+      "kind": "pypi",
+      "pkg": "uv",
+      "current": "0.13.10",
+      "license": "MIT OR Apache-2.0",
+      "sync": "manual image-pin update; record digest in docs/EVALUATOR-DEPLOYMENT.md",
+      "holdUntil": "2026-12-17T00:00:00Z",
+      "holdReason": "uv 0.13.14 was released 2026-12-10; keep the seven-day minimum-release-age cooldown before considering a bump"
+    },
+    {
       "name": "partial-rankings",
       "path": "evaluator/vendor/partial_rankings/",
       "kind": "repo",

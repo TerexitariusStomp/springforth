@@ -24,7 +24,16 @@ for (const [vpName, viewport] of Object.entries(VIEWPORTS)) {
   const p = await ctx.newPage();
   for (const route of ROUTES) {
     try {
-      await p.goto(BASE + route, { waitUntil: 'networkidle', timeout: 30000 });
+      let response = null, html = '';
+      for (let attempt = 0; attempt < 4; attempt++) {
+        response = await p.goto(BASE + route, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        html = await p.content();
+        const transientCpu = response?.status() === 503 && html.includes('error code: 1102');
+        const workerCpu = response?.status() === 500 && html.includes('Worker exceeded CPU time limit');
+        const boundaryError = response?.status() === 500 && html.includes('An unexpected error occurred');
+        if (!transientCpu && !workerCpu && !boundaryError) break;
+        await new Promise((r) => setTimeout(r, 400));
+      }
       await p.evaluate(AXE);
       const res = await p.evaluate(() => window.axe.run(document, {
         resultTypes: ['violations'],

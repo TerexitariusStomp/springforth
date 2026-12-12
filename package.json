@@ -15,7 +15,7 @@
     "design:scan": "for a in landing deck console instrument reference tour-all; do node .agents/skills/styleseed/workflows/ss-score/scripts/styleseed-check.mjs scan --project-root . --artifact $a --format json; done",
     "a11y:check": "node scripts/a11y-check.mjs",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
+    "deploy": "wrangler deploy --var BUILD_ID:$(git rev-parse --short HEAD)",
     "upstream": "node scripts/upstream-check.mjs",
     "web:build": "cd web && react-router build",
     "web:dev": "cd web && react-router dev",

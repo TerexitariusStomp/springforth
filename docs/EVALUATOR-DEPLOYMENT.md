@@ -5,7 +5,8 @@ committing infrastructure credentials or secrets. It covers two lanes:
 
 1. a local container rehearsal that proves the exact image, auth behavior,
    canonical hashes, and numerical output;
-2. a production sidecar pattern suitable for a small VM, container host, or
+2. a hosted Modal deployment used when a small always-on VM is unavailable;
+3. a production sidecar pattern suitable for a small VM, container host, or
    Cloudflare Tunnel-fronted private service.
 
 The evaluator is **not** public anonymous infrastructure. Inputs can contain
@@ -21,6 +22,7 @@ never substitute an ad-hoc TypeScript numerical implementation.
 | `evaluator/Dockerfile` | runtime image; base images pinned by digest, Python packages pinned by `uv.lock` |
 | `evaluator/compose.yaml` | loopback-only local/private rehearsal; refuses to start without `EVALUATOR_TOKEN` |
 | `evaluator/systemd/springforth-evaluator.service` | non-container VM service template |
+| `evaluator/modal_app.py` | hosted Modal deployment definition; locked uv environment plus bearer secret |
 | `scripts/evaluator-service-smoke.mjs` | auth/hash/numerical smoke verifier |
 | `evaluator/pyproject.toml` + `evaluator/uv.lock` | exact Python dependency closure |
 
@@ -67,6 +69,54 @@ unset EVALUATOR_TOKEN
 
 The token above exists only in the shell/session. Do not write it into the
 repository, shell history files, tickets, or deployment docs.
+
+The application fails closed when `EVALUATOR_TOKEN` is absent. For direct
+local development only, `EVALUATOR_ALLOW_INSECURE=1` explicitly restores the
+unauthenticated development posture; never set that variable in Modal,
+container, systemd, or any network-reachable deployment.
+
+## Hosted Modal deployment
+
+Use this lane when the evaluator should be production-reachable without
+maintaining an always-on VM. The current deployment definition is
+`evaluator/modal_app.py`: Python 3.12 on Debian slim, exact dependencies from
+`uv.lock`, evaluator source/vendor packages, scale-to-zero, at most three
+containers, and the named Modal secret `springforth-evaluator`.
+
+From an authenticated Modal workspace:
+
+```bash
+cd evaluator
+TOKEN="$(openssl rand -hex 32)"
+modal secret create springforth-evaluator EVALUATOR_TOKEN="$TOKEN" --force
+modal deploy modal_app.py --strategy recreate
+cd ..
+node scripts/evaluator-service-smoke.mjs \
+  --base https://<workspace>--api.<region>.modal.run \
+  --token "$TOKEN" \
+  --require-auth
+unset TOKEN
+```
+
+The exact web endpoint printed by `modal deploy` is not itself a secret, but
+store it in the Worker as `EVALUATOR_URL` rather than committing it. The
+endpoint is public at the network edge; the application-layer bearer token is
+therefore mandatory. `/health` exposes only version/dependency and boolean
+auth-configuration metadata, never token material.
+
+Modal rolling deployments can leave an already warm prior container serving
+for a short drain window. For this low-traffic scale-to-zero service, deploy
+with `--strategy recreate` or run
+`modal app rollover springforth-evaluator --strategy recreate` before smoke
+verification whenever a code or secret change must be proven immediately.
+That causes a brief cold-start window; do not use recreate while a close or
+tally is actively waiting on the service.
+
+Cold starts are expected because the service scales to zero. The Worker uses
+a 30 second default evaluator timeout and 45 seconds for comparison analysis;
+if real comparison jobs exceed that budget, first reduce batch size or move
+the heavy batch to the offline lane. Raising `min_containers` above zero is a
+cost/availability decision and must be deliberate.
 
 ## Production architecture
 
@@ -214,8 +264,10 @@ Cloudflare Workers normally picks up new secrets on the next invocation.
   output hashes, mixed versions are detectable rather than silent.
 - Rotate `EVALUATOR_TOKEN` by deploying the new token to the evaluator first,
   then to the Worker, then revoking the old token at the edge/proxy if it was
-  independently enforced. Expect failed evaluator calls during a careless
-  rotation; schedule it outside a close/tally window.
+  independently enforced. On Modal, update the named secret, redeploy or roll
+  over the app so containers pick it up, smoke-test it, and only then update
+  the Worker secret. Expect failed evaluator calls during a careless rotation;
+  schedule it outside a close/tally window.
 - Rotate container base pins deliberately. Rebuild with no cache, run pytest
   in the source checkout, run the container smoke, then update this runbook's
   digest table in the same commit.

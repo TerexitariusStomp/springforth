@@ -24,12 +24,13 @@ uv run uvicorn springforth_eval.api:app --host 127.0.0.1 --port 8789
 For the Worker service lane, deploy or expose that FastAPI app on a private
 service endpoint and set both `EVALUATOR_URL` and `EVALUATOR_TOKEN` on the
 Springforth Worker, with the same `EVALUATOR_TOKEN` in the evaluator service
-environment. The service accepts unauthenticated local development only when
-that variable is absent. Do not put the evaluator on a public unauthenticated
-endpoint: comparison inputs can contain juror labels and rationale text, and
-unauthenticated heavy jobs are a compute-abuse surface. If no service is
-configured, advanced lanes are explicitly unavailable; the offline CLI remains
-the verification path.
+environment. The service fails closed when that token is absent;
+`EVALUATOR_ALLOW_INSECURE=1` is an explicit local-development-only escape and
+must never be set on a network-reachable deployment. Do not put the evaluator
+on a public unauthenticated endpoint: comparison inputs can contain juror
+labels and rationale text, and unauthenticated heavy jobs are a compute-abuse
+surface. If no service is configured, advanced lanes are explicitly
+unavailable; the offline CLI remains the verification path.
 
 The repeatable deployment/runbook lane lives in
 `../docs/EVALUATOR-DEPLOYMENT.md`: pinned container image, loopback compose

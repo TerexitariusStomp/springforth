@@ -41,7 +41,7 @@ def normalize_keys(payload: dict[str, Any]) -> dict[str, Any]:
 def evaluator_authorized(authorization: str | None) -> bool:
     expected = os.environ.get("EVALUATOR_TOKEN")
     if not expected:
-        return True
+        return os.environ.get("EVALUATOR_ALLOW_INSECURE") == "1"
     return hmac.compare_digest(authorization or "", f"Bearer {expected}")
 
 DEPENDENCIES = {
@@ -95,7 +95,13 @@ def create_app():
 
     @app.get("/health")
     def health() -> dict[str, Any]:
-        return {"ok": True, "evaluator": EVALUATOR_VERSION, "dependencies": DEPENDENCIES}
+        return {
+            "ok": True,
+            "evaluator": EVALUATOR_VERSION,
+            "dependencies": DEPENDENCIES,
+            "authConfigured": bool(os.environ.get("EVALUATOR_TOKEN")),
+            "insecureAllowed": os.environ.get("EVALUATOR_ALLOW_INSECURE") == "1",
+        }
 
     @app.post("/evaluate")
     def evaluate_endpoint(body: dict[str, Any], request: Request) -> dict[str, Any]:

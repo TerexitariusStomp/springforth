@@ -16,7 +16,7 @@ export interface EvaluatorResponse {
 // rather than silently substituting an ad-hoc approximation. Offline
 // verification uses the same Python package through scripts/evaluator-cli.mjs.
 export async function evaluatorJob(
-  env: EvaluatorEnv, job: string, input: unknown, timeoutMs = 10_000,
+  env: EvaluatorEnv, job: string, input: unknown, timeoutMs = 30_000,
 ): Promise<{ ok: true; response: EvaluatorResponse } | { ok: false; error: string }> {
   if (!env.EVALUATOR_URL) return { ok: false, error: 'EVALUATOR_URL not configured' };
   const err = makeErr();

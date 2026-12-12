@@ -270,7 +270,11 @@ def test_allocation_sensitivity_cap_scenario_recomputes_after_key_normalization(
 
 def test_evaluator_bearer_auth(monkeypatch):
     monkeypatch.delenv("EVALUATOR_TOKEN", raising=False)
+    monkeypatch.delenv("EVALUATOR_ALLOW_INSECURE", raising=False)
+    assert evaluator_authorized(None) is False
+    monkeypatch.setenv("EVALUATOR_ALLOW_INSECURE", "1")
     assert evaluator_authorized(None) is True
+    monkeypatch.delenv("EVALUATOR_ALLOW_INSECURE", raising=False)
     monkeypatch.setenv("EVALUATOR_TOKEN", "secret")
     assert evaluator_authorized(None) is False
     assert evaluator_authorized("Bearer wrong") is False

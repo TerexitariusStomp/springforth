@@ -299,7 +299,7 @@ export async function computeAndStoreComparisonResult(
   }
   const call = offlineResponse
     ? { ok: true as const, response: offlineResponse }
-    : await evaluatorJob(env, 'comparison-analysis', payload, 20_000);
+    : await evaluatorJob(env, 'comparison-analysis', payload, 45_000);
   const now = new Date().toISOString();
   if (!call.ok) {
     const failed: ComparisonSet = { ...set, state: 'computational-capacity-gap', closedAt: now };

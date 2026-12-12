@@ -177,7 +177,7 @@ Python evaluator CLI rather than a second JavaScript implementation.
 Heavy scientific work is explicit, never silently approximated:
 
 - `EVALUATOR_URL` + `EVALUATOR_TOKEN` configured: the Worker calls the FastAPI evaluator service with bearer authentication;
-- `EVALUATOR_URL` alone: allowed for local development, but production should not expose an unauthenticated evaluator service;
+- `EVALUATOR_URL` alone: local development only, and the service itself still fails closed unless it explicitly sets `EVALUATOR_ALLOW_INSECURE=1`; production must not expose an unauthenticated evaluator service;
 - no service: advanced sections are marked unavailable in the snapshot;
 - offline review/batch: the same package runs through
   `scripts/evaluator-cli.mjs` / `.venv/bin/springforth-eval`.

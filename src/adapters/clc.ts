@@ -245,6 +245,7 @@ type SyncState = {
   detailsRemaining?: `0x${string}`[]; // pool addrs still needing curation reads
   voucherCursor?: number;             // market-voucher keyset resume point
   walletIdx?: number;                 // actor-wallet resume index
+  lastAttempt?: string;
 };
 const SYNC_STATE_ID = 'clc-sync-state';
 // Upstream fetch cap per invocation — ~34 upstream + ~12 proxy calls
@@ -258,20 +259,27 @@ export const CLC_SYNC_INTERVAL_MS = 15 * 60_000;
 // whether this invocation should spend its spare subrequests advancing
 // the projection. Resumable cycles always continue; a fresh one starts
 // only when the mirror is stale.
-export async function maybeAdvanceClcSync(env: ClcEnv) {
+export async function maybeAdvanceClcSync(env: ClcEnv): Promise<boolean> {
   const state = await get<SyncState & { lastDone?: string }>(
     env.DB, 'clc-sync', SYNC_STATE_ID).catch(() => null);
   const inProgress = !!(state?.detailsRemaining?.length
     || state?.voucherCursor !== undefined || state?.walletIdx !== undefined);
   const fresh = !inProgress && state?.lastDone
     && Date.now() - Date.parse(state.lastDone) < CLC_SYNC_INTERVAL_MS;
-  if (fresh) return;
+  const retried = !inProgress && state?.lastAttempt
+    && Date.now() - Date.parse(state.lastAttempt) < CLC_SYNC_INTERVAL_MS;
+  if (fresh || retried) return false;
+  if (!inProgress) {
+    await put(env.DB, 'clc-sync', SYNC_STATE_ID,
+      { ...(state ?? {}), lastAttempt: new Date().toISOString() }).catch(() => undefined);
+  }
   console.log('clc ambient: advancing (inProgress=%s lastDone=%s)',
     inProgress, state?.lastDone ?? 'none');
   await syncClc(env).then((r) =>
     console.log('clc ambient: done=%s upstream=%s pools=%s vouchers=%s',
       !r.resumed, r.upstreamCalls, r.pools, r.vouchers))
     .catch((e) => console.error('clc ambient failed', e));
+  return true;
 }
 
 // One sync cycle: pull pools + market vouchers + bound-wallet holdings,

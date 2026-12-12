@@ -1176,21 +1176,17 @@ export default {
         ctx ? ctx.waitUntil(p) : await p;
       }
     }
-    // Ambient CLC sync lane — the account is on the free plan (5 cron
-    // triggers, ~50 subrequests/invocation), so the mirror advances on
-    // traffic too: every request kicks a bounded syncClc after the
-    // response when a cycle is mid-resume or the last one went stale.
-    // One state-row read per request; the sync itself is metered.
-    {
-      const p = maybeAdvanceClcSync(env)
-        .catch((e) => console.error('clc piggyback failed', e));
-      ctx ? ctx.waitUntil(p) : await p;
-    }
-    // Ambient OTS anchor — gated to ~hourly by anchor-state; keeps the
-    // ledger head timestamped even when cron's subrequest budget dies.
-    {
-      const p = maybeAnchorLedgerHead(env)
-        .catch((e) => console.error('anchor piggyback failed', e));
+    const pageTraffic = req.method === 'GET' && wantsHtml(req)
+      && req.headers.get('x-sf-ui') !== '1';
+    if (pageTraffic) {
+      const p = (async () => {
+        const clcAdvanced = await maybeAdvanceClcSync(env)
+          .catch((e) => { console.error('clc piggyback failed', e); return true; });
+        if (!clcAdvanced) {
+          await maybeAnchorLedgerHead(env)
+            .catch((e) => console.error('anchor piggyback failed', e));
+        }
+      })();
       ctx ? ctx.waitUntil(p) : await p;
     }
     // HTML pages embed live state (footer timestamp, ticker, counts) — never
